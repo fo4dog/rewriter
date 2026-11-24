@@ -675,6 +675,16 @@ button.meter[aria-pressed="true"] .meter__heart {
   margin-top: var(--s-4);
 }
 
+#style-block.is-inactive .control__label {
+  opacity: 0.45;
+}
+
+#style-block.is-inactive .style-card {
+  pointer-events: none;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .styles {
   display: flex;
   flex-wrap: wrap;

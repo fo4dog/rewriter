@@ -1264,7 +1264,14 @@ function applyModeNow(mode) {
     button.classList.toggle("is-active", button.dataset.mode === next);
   });
   const copy = MODE[next];
-  styleBlock.hidden = next !== "rewrite";
+  const stylesActive = next === "rewrite";
+  styleBlock.hidden = false;
+  styleBlock.classList.toggle("is-inactive", !stylesActive);
+  const styleGroup = styleBlock.querySelector(".styles");
+  if (styleGroup) styleGroup.setAttribute("aria-disabled", stylesActive ? "false" : "true");
+  styleBlock.querySelectorAll('input[name="style"]').forEach((input) => {
+    input.disabled = !stylesActive;
+  });
   if (!submitBtn.disabled) submitBtn.textContent = copy.button;
   resultTitle.textContent = copy.title;
   resultLegend.innerHTML = copy.legend;

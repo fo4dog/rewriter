@@ -639,6 +639,20 @@ const modelField = document.querySelector("#model-field");
 const modelUnlock = document.querySelector("#model-unlock");
 const wordBtn = document.querySelector("#word-btn");
 const wordFile = document.querySelector("#word-file");
+const wordDoc = document.querySelector("#word-doc");
+const wordHead = document.querySelector("#word-head");
+const wordTail = document.querySelector("#word-tail");
+const wordHeadLess = document.querySelector("#word-head-less");
+const wordHeadMore = document.querySelector("#word-head-more");
+const wordTailLess = document.querySelector("#word-tail-less");
+const wordTailMore = document.querySelector("#word-tail-more");
+const wordDownload = document.querySelector("#word-download");
+const wordClear = document.querySelector("#word-clear");
+let wordBytes = null;
+let wordName = "";
+let wordBlocks = [];
+let wordStart = 0;
+let wordEnd = 0;
 const progress = document.querySelector("#progress");
 const progressBar = document.querySelector("#progress-bar");
 const progressLabel = document.querySelector("#progress-label");
@@ -829,6 +843,10 @@ function setBusy(busy) {
   if (modelUnlock) modelUnlock.disabled = busy;
   if (wordBtn) wordBtn.disabled = busy;
   if (wordFile) wordFile.disabled = busy;
+  [wordHeadLess, wordHeadMore, wordTailLess, wordTailMore, wordDownload, wordClear].forEach((button) => {
+    if (button) button.disabled = busy;
+  });
+  if (!busy) updateWordControls();
   lockNav(termsLink, busy);
   lockNav(ideasLink, busy);
   modeButtons.forEach((button) => {
@@ -1191,6 +1209,7 @@ function setOutput(text, placeholder, mode, segments, options) {
   const keepSaved = Boolean(options && options.keepSaved);
   if (!text) {
     result.dataset.text = "";
+    updateWordDownload();
     result.innerHTML = `<p class="placeholder">${placeholder}</p>`;
     copyBtn.hidden = true;
     renderStats([]);
@@ -1209,6 +1228,7 @@ function setOutput(text, placeholder, mode, segments, options) {
       ? segments
       : highlightSegments(mode || currentMode(), original, text);
   result.dataset.text = text;
+  updateWordDownload();
   result.innerHTML = rendered
     ? rendered.html
     : window.RewriterHighlight
@@ -1581,6 +1601,82 @@ if (appLike) {
   });
 }
 
+function wordZoneText(blocks) {
+  return blocks
+    .map((block) => (block.kind === "tbl" ? "Таблица" : String(block.text || "").trim()))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function updateWordDownload() {
+  if (!wordDownload) return;
+  wordDownload.hidden = !(wordBytes && (result.dataset.text || "").trim());
+}
+
+function updateWordControls() {
+  if (!wordDoc) return;
+  const busy = form.classList.contains("is-busy");
+  if (wordHeadLess) wordHeadLess.disabled = busy || wordStart <= 0;
+  if (wordHeadMore) wordHeadMore.disabled = busy || wordStart >= wordEnd;
+  if (wordTailMore) wordTailMore.disabled = busy || wordEnd <= wordStart;
+  if (wordTailLess) wordTailLess.disabled = busy || wordEnd >= wordBlocks.length;
+  if (wordClear) wordClear.disabled = busy;
+  updateWordDownload();
+  if (wordDownload && busy) wordDownload.disabled = true;
+}
+
+function renderWordDocument() {
+  if (!wordDoc) return;
+  wordDoc.hidden = false;
+  if (wordHead) {
+    const head = wordZoneText(wordBlocks.slice(0, wordStart));
+    wordHead.textContent = head || "Шапки нет.";
+  }
+  if (wordTail) {
+    const tail = wordZoneText(wordBlocks.slice(wordEnd));
+    wordTail.textContent = tail || "Конца нет.";
+  }
+  const middle = wordBlocks
+    .slice(wordStart, wordEnd)
+    .map((block) => String(block.text || "").trim())
+    .filter(Boolean)
+    .join("\n\n");
+  setSourceText(prepareIncoming(middle));
+  updateCount();
+  writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+  updateWordControls();
+}
+
+function clearWordDocument() {
+  wordBytes = null;
+  wordName = "";
+  wordBlocks = [];
+  wordStart = 0;
+  wordEnd = 0;
+  if (wordDoc) wordDoc.hidden = true;
+  updateWordDownload();
+}
+
+function moveWordCut(nextStart, nextEnd) {
+  wordStart = nextStart;
+  wordEnd = nextEnd;
+  const mode = currentMode();
+  setOutput("", MODE[mode].placeholder, mode);
+  renderWordDocument();
+  if (!sourceText().trim()) setError("В середине нет текста. Уберите лишнее из шапки или конца.");
+  else setError("");
+}
+
+function bytesToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const size = 0x8000;
+  for (let index = 0; index < bytes.length; index += size) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + size));
+  }
+  return btoa(binary);
+}
+
 if (wordBtn && wordFile) {
   wordBtn.addEventListener("click", () => {
     if (wordBtn.disabled) return;
@@ -1597,6 +1693,7 @@ if (wordBtn && wordFile) {
     setError("");
     wordBtn.disabled = true;
     try {
+      const bytes = await file.arrayBuffer();
       const response = await fetch("/api/docx", {
         method: "POST",
         headers: {
@@ -1604,17 +1701,93 @@ if (wordBtn && wordFile) {
           "X-Filename": encodeURIComponent(file.name),
           "Content-Type": "application/octet-stream",
         },
-        body: file,
+        body: bytes,
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(errorMessage(payload, "Не удалось прочитать документ."));
-      setSourceText(prepareIncoming(payload.text || ""));
-      updateCount();
-      writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+      wordBytes = bytes;
+      wordName = file.name;
+      wordBlocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+      wordStart = Number(payload.body_start) || 0;
+      wordEnd = Number(payload.body_end) || 0;
+      const mode = currentMode();
+      setOutput("", MODE[mode].placeholder, mode);
+      renderWordDocument();
+      if (!sourceText().trim()) setError("В середине нет текста. Уберите лишнее из шапки или конца.");
     } catch (error) {
       setError(error.message || "Не удалось прочитать документ.");
     } finally {
       wordBtn.disabled = form.classList.contains("is-busy");
+    }
+  });
+}
+
+if (wordHeadLess) {
+  wordHeadLess.addEventListener("click", () => {
+    if (wordHeadLess.disabled) return;
+    moveWordCut(wordStart - 1, wordEnd);
+  });
+}
+if (wordHeadMore) {
+  wordHeadMore.addEventListener("click", () => {
+    if (wordHeadMore.disabled) return;
+    moveWordCut(wordStart + 1, wordEnd);
+  });
+}
+if (wordTailLess) {
+  wordTailLess.addEventListener("click", () => {
+    if (wordTailLess.disabled) return;
+    moveWordCut(wordStart, wordEnd + 1);
+  });
+}
+if (wordTailMore) {
+  wordTailMore.addEventListener("click", () => {
+    if (wordTailMore.disabled) return;
+    moveWordCut(wordStart, wordEnd - 1);
+  });
+}
+if (wordClear) {
+  wordClear.addEventListener("click", () => {
+    if (wordClear.disabled) return;
+    clearWordDocument();
+  });
+}
+if (wordDownload) {
+  wordDownload.addEventListener("click", async () => {
+    const text = result.dataset.text || "";
+    if (!wordBytes || !text.trim() || wordDownload.disabled) return;
+    wordDownload.disabled = true;
+    try {
+      const response = await fetch("/api/docx/file", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Model-Key": modelAccessKey(),
+        },
+        body: JSON.stringify({
+          content: bytesToBase64(wordBytes),
+          body_start: wordStart,
+          body_end: wordEnd,
+          text,
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(errorMessage(payload, "Не удалось собрать документ."));
+      }
+      const blob = await response.blob();
+      const link = document.createElement("a");
+      const base = wordName.replace(/\.docx$/i, "") || "документ";
+      link.href = URL.createObjectURL(blob);
+      link.download = `${base} — результат.docx`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    } catch (error) {
+      setError(error.message || "Не удалось собрать документ.");
+    } finally {
+      updateWordControls();
     }
   });
 }

@@ -865,6 +865,41 @@ button.meter[aria-pressed="true"] .meter__heart {
   cursor: not-allowed;
 }
 
+.word-doc {
+  display: grid;
+  gap: var(--s-3);
+  margin-top: var(--s-4);
+}
+
+.word-doc__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.word-doc__title {
+  margin: 0 var(--s-2) 0 0;
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+
+.word-doc__btn {
+  height: 32px;
+  padding: 0 var(--s-3);
+  font-size: var(--t-small);
+}
+
+.word-doc__text {
+  margin: var(--s-2) 0 0;
+  max-height: 8.5em;
+  overflow: auto;
+  white-space: pre-wrap;
+  color: var(--muted);
+  font-size: var(--t-small);
+  line-height: 1.45;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) {
     transform: translateY(-1px);

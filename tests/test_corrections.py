@@ -282,6 +282,128 @@ class DocxTests(unittest.TestCase):
                 os.environ["MODEL_ADMIN_KEY"] = previous
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["text"], "Х5")
+        self.assertEqual(response.json()["body_start"], 0)
+        self.assertEqual(response.json()["body_end"], 1)
+
+    def _paragraphs(self, lines: list[str]) -> bytes:
+        import io
+        import zipfile
+        from xml.sax.saxutils import escape
+
+        body = "".join(
+            f"<w:p><w:r><w:t>{escape(line)}</w:t></w:r></w:p>" for line in lines
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body}</w:body></w:document>"
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("word/document.xml", xml)
+        return buffer.getvalue()
+
+    def test_letter_keeps_header_and_ending_out_of_the_middle(self) -> None:
+        from app.docx_text import describe_docx
+
+        lines = [
+            "Общество «Ромашка»",
+            "г. Москва, ул. Лесная, д. 1",
+            "Исх. № 15 от 01.03.2024",
+            "Директору ООО «Поле»",
+            "И. И. Петрову",
+            "О поставке оборудования",
+            "Направляем вам проект договора на поставку оборудования в первом квартале.",
+            "Просим согласовать спецификацию до пятницы.",
+            "Приложение: спецификация на 2 л.",
+            "Директор",
+            "И. И. Сидоров",
+        ]
+        described = describe_docx(self._paragraphs(lines))
+        self.assertIn("Направляем вам проект договора", described["text"])
+        self.assertIn("Просим согласовать", described["text"])
+        self.assertNotIn("Ромашка", described["text"])
+        self.assertNotIn("Исх.", described["text"])
+        self.assertNotIn("Петрову", described["text"])
+        self.assertNotIn("О поставке", described["text"])
+        self.assertNotIn("Приложение", described["text"])
+        self.assertNotIn("Сидоров", described["text"])
+
+    def test_plain_text_is_all_middle(self) -> None:
+        from app.docx_text import describe_docx
+
+        lines = [
+            "Первый абзац рассказывает о погоде на этой неделе.",
+            "Второй абзац продолжает ту же мысль и ничего не подписывает.",
+        ]
+        described = describe_docx(self._paragraphs(lines))
+        self.assertEqual(described["body_start"], 0)
+        self.assertEqual(described["body_end"], 2)
+
+    def test_saved_docx_keeps_header_and_ending(self) -> None:
+        import base64
+        import io
+        import os
+        import zipfile
+
+        from fastapi.testclient import TestClient
+
+        from app.docx_text import apply_docx_middle, docx_to_text
+        from app.main import app
+
+        lines = [
+            "Общество «Ромашка»",
+            "Исх. № 15 от 01.03.2024",
+            "Направляем вам проект договора на поставку оборудования в первом квартале.",
+            "Директор",
+            "И. И. Сидоров",
+        ]
+        original = self._paragraphs(lines)
+        updated = apply_docx_middle(original, 2, 3, "Согласуйте, пожалуйста, проект договора до пятницы.")
+        text = docx_to_text(updated)
+        self.assertIn("Общество «Ромашка»", text)
+        self.assertIn("Исх. № 15", text)
+        self.assertIn("Согласуйте, пожалуйста", text)
+        self.assertNotIn("Направляем вам проект", text)
+        self.assertIn("Директор", text)
+        self.assertIn("И. И. Сидоров", text)
+        with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(io.BytesIO(updated)) as saved:
+            self.assertIn("Ромашка", source.read("word/document.xml").decode("utf-8"))
+            saved_xml = saved.read("word/document.xml").decode("utf-8")
+            self.assertIn("Ромашка", saved_xml)
+            self.assertIn("Сидоров", saved_xml)
+        previous = os.environ.get("MODEL_ADMIN_KEY")
+        os.environ["MODEL_ADMIN_KEY"] = "local-admin"
+        try:
+            refused = TestClient(app).post(
+                "/api/docx/file",
+                json={
+                    "content": base64.b64encode(original).decode("ascii"),
+                    "body_start": 2,
+                    "body_end": 3,
+                    "text": "Новый текст договора для проверки доступа.",
+                },
+            )
+            self.assertEqual(refused.status_code, 403)
+            saved = TestClient(app).post(
+                "/api/docx/file",
+                json={
+                    "content": base64.b64encode(original).decode("ascii"),
+                    "body_start": 2,
+                    "body_end": 3,
+                    "text": "Новый текст договора для проверки доступа.",
+                },
+                headers={"X-Model-Key": "local-admin"},
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("MODEL_ADMIN_KEY", None)
+            else:
+                os.environ["MODEL_ADMIN_KEY"] = previous
+        self.assertEqual(saved.status_code, 200)
+        self.assertIn("Новый текст договора", docx_to_text(saved.content))
+        self.assertIn("Ромашка", docx_to_text(saved.content))
+        self.assertIn("Сидоров", docx_to_text(saved.content))
 
 
 class ProgressTests(unittest.TestCase):

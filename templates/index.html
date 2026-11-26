@@ -105,6 +105,30 @@
     <p class="form-error" id="form-error" hidden></p>
   </section>
 
+  <section class="card word-doc" id="word-doc" hidden>
+    <div class="word-doc__zone">
+      <div class="word-doc__bar">
+        <h2 class="word-doc__title">Шапка</h2>
+        <button type="button" class="btn btn--secondary word-doc__btn" id="word-head-less">Убрать из шапки</button>
+        <button type="button" class="btn btn--secondary word-doc__btn" id="word-head-more">Ещё абзац в шапку</button>
+      </div>
+      <p class="word-doc__text" id="word-head"></p>
+    </div>
+    <p class="hint" id="word-note">В обработку пойдёт только середина. Шапка и конец в файле не изменятся.</p>
+    <div class="word-doc__zone">
+      <div class="word-doc__bar">
+        <h2 class="word-doc__title">Конец</h2>
+        <button type="button" class="btn btn--secondary word-doc__btn" id="word-tail-less">Убрать из конца</button>
+        <button type="button" class="btn btn--secondary word-doc__btn" id="word-tail-more">Ещё абзац в конец</button>
+      </div>
+      <p class="word-doc__text" id="word-tail"></p>
+    </div>
+    <div class="word-doc__bar">
+      <button type="button" class="btn btn--secondary word-doc__btn" id="word-download" hidden>Скачать Word</button>
+      <button type="button" class="btn btn--secondary word-doc__btn" id="word-clear">Убрать документ</button>
+    </div>
+  </section>
+
   <div class="compare">
     <section class="card editor source-panel">
       <div class="editor__head">
@@ -143,5 +167,5 @@
 
 {% block scripts %}
 <script src="/static/highlight.js?v=22"></script>
-<script src="/static/app.js?v=38"></script>
+<script src="/static/app.js?v=39"></script>
 {% endblock %}

@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import contextvars
 import json
 import os
@@ -10,13 +12,13 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.docx_text import docx_to_text
+from app.docx_text import apply_docx_middle, describe_docx
 from app.feedback import add_idea, delete_idea, load_ideas, set_like
 from app.highlight import highlight_proofread, highlight_rewrite
 from app.llm import (
@@ -125,6 +127,25 @@ class ProofreadRequest(BaseModel):
 
 class StopRequest(BaseModel):
     id: str = Field(..., min_length=1, max_length=80)
+
+
+class DocxBlock(BaseModel):
+    kind: str
+    text: str
+
+
+class DocxReadResponse(BaseModel):
+    text: str
+    blocks: list[DocxBlock]
+    body_start: int
+    body_end: int
+
+
+class DocxWriteRequest(BaseModel):
+    content: str
+    body_start: int = Field(..., ge=0)
+    body_end: int = Field(..., ge=0)
+    text: str
 
 
 class ProofreadResponse(BaseModel):
@@ -526,8 +547,8 @@ async def models(request: Request) -> ModelsResponse:
     )
 
 
-@app.post("/api/docx")
-async def upload_docx(request: Request) -> dict[str, str]:
+@app.post("/api/docx", response_model=DocxReadResponse)
+async def upload_docx(request: Request) -> DocxReadResponse:
     if not _model_key_ok(request):
         raise HTTPException(status_code=403, detail="Загрузка Word доступна только администратору.")
     # The browser rejects a raw Cyrillic name in a header, so the client sends it encoded.
@@ -538,10 +559,33 @@ async def upload_docx(request: Request) -> dict[str, str]:
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(status_code=422, detail="Файл больше 20 МБ.")
     try:
-        text = docx_to_text(data)
+        described = describe_docx(data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"text": text}
+    return DocxReadResponse.model_validate(described)
+
+
+@app.post("/api/docx/file")
+async def download_docx(payload: DocxWriteRequest, request: Request) -> Response:
+    if not _model_key_ok(request):
+        raise HTTPException(status_code=403, detail="Загрузка Word доступна только администратору.")
+    if payload.body_end < payload.body_start:
+        raise HTTPException(status_code=422, detail="Граница шапки или конца выходит за документ.")
+    try:
+        data = base64.b64decode(payload.content, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Файл Word повреждён.") from exc
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="Файл больше 20 МБ.")
+    try:
+        updated = apply_docx_middle(data, payload.body_start, payload.body_end, payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(
+        content=updated,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": 'attachment; filename="rewriter.docx"'},
+    )
 
 
 @app.post("/api/rewrite")

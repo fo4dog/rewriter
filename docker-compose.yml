@@ -5,7 +5,7 @@ services:
       context: .
     restart: unless-stopped
     environment:
-      # ollama — порт 11434; llama — llama-server (llama-cpp-kepler:sm35), обычно порт 8080.
+      # ollama — порт 11434; llama — llama-server, обычно 8080; vlm — vLLM, обычно 8000.
       LLM_BACKEND: "ollama"
       LLM_BASE_URL: "http://host.docker.internal:11434"
       LLM_MODEL: "qwen3.5:9b"

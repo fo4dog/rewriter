@@ -1,6 +1,8 @@
 import unittest
 
 from app.chunks import (
+    anchor_budget,
+    chunk_limit_for,
     context_tail,
     extract_facts,
     likely_has_errors,
@@ -96,6 +98,40 @@ class ChunkTests(unittest.TestCase):
             self.assertEqual(fit_num_ctx("a" * 100), 1024)
             self.assertEqual(fit_num_ctx("a" * 20000), 8192)
         finally:
+            if previous is None:
+                os.environ.pop("LLM_NUM_CTX", None)
+            else:
+                os.environ["LLM_NUM_CTX"] = previous
+
+    def test_wide_context_sends_a_longer_piece(self) -> None:
+        self.assertEqual(chunk_limit_for(4096), 3200)
+        self.assertEqual(chunk_limit_for(4096, proofread=True), 1400)
+        self.assertEqual(chunk_limit_for(60000), 27000)
+        self.assertEqual(chunk_limit_for(60000, proofread=True), 8000)
+        self.assertEqual(anchor_budget(4096), 2500)
+        self.assertEqual(anchor_budget(60000), 36000)
+        text = "Абзац про поставку. " * 2000
+        self.assertEqual(len(split_chunks(text, limit=chunk_limit_for(60000))), 2)
+        self.assertGreater(len(split_chunks(text, limit=chunk_limit_for(4096))), 2)
+
+    def test_answer_stops_before_the_whole_window(self) -> None:
+        import os
+
+        from app.llm import answer_limit
+
+        previous = os.environ.get("LLM_NUM_CTX")
+        os.environ["LLM_NUM_CTX"] = "60000"
+        try:
+            self.assertEqual(answer_limit(100), 512)
+            self.assertEqual(answer_limit(27000), 19639)
+            self.assertLess(answer_limit(27000), 60000)
+        finally:
+            if previous is None:
+                os.environ.pop("LLM_NUM_CTX", None)
+            else:
+                os.environ["LLM_NUM_CTX"] = previous
+            os.environ["LLM_NUM_CTX"] = "4096"
+            self.assertEqual(answer_limit(20000), 2048)
             if previous is None:
                 os.environ.pop("LLM_NUM_CTX", None)
             else:
@@ -432,7 +468,7 @@ class ProgressTests(unittest.TestCase):
         finally:
             llm._complete = original
 
-    def test_clean_proofread_skips_the_model(self) -> None:
+    def test_clean_proofread_still_asks_the_model(self) -> None:
         import app.llm as llm
 
         calls: list[str] = []
@@ -446,10 +482,10 @@ class ProgressTests(unittest.TestCase):
         try:
             clean = "Прирост составил 15% за год. Склад находится в Твери."
             self.assertEqual(llm.proofread_text(clean).text, clean)
-            self.assertEqual(calls, [])
+            self.assertEqual(len(calls), 1)
             llm.proofread_text("Он сказал что придет завтра.")
-            self.assertGreaterEqual(len(calls), 1)
-            self.assertIn("что", calls[0])
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertTrue(any("что" in item for item in calls))
             calls.clear()
             llm.proofread_text(clean, grammar=True)
             self.assertEqual(len(calls), 1)
@@ -462,7 +498,7 @@ class ProgressTests(unittest.TestCase):
         captured: dict = {}
         original = llm._post_ollama
 
-        def fake_post(url: str, payload: dict, settings: object) -> dict:
+        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
             captured.update(payload["options"])
             return {"message": {"content": "готово"}}
 
@@ -501,7 +537,7 @@ class LlamaBackendTests(unittest.TestCase):
         previous = os.environ.get("LLM_BACKEND")
         os.environ["LLM_BACKEND"] = "llama"
 
-        def fake_post(url: str, payload: dict, settings: object) -> dict:
+        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
             captured["url"] = url
             captured["payload"] = payload
             captured["backend"] = settings.backend
@@ -555,6 +591,433 @@ class LlamaBackendTests(unittest.TestCase):
         self.assertEqual(models, [{"name": "t-lite.gguf", "size": 12}])
 
 
+class VlmBackendTests(unittest.TestCase):
+    def test_vllm_name_selects_vlm(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        previous = os.environ.get("LLM_BACKEND")
+        os.environ["LLM_BACKEND"] = "vllm"
+        try:
+            self.assertEqual(llm.LLMSettings.from_env().backend, "vlm")
+            self.assertEqual(llm._service_name("vlm"), "VLM")
+        finally:
+            if previous is None:
+                os.environ.pop("LLM_BACKEND", None)
+            else:
+                os.environ["LLM_BACKEND"] = previous
+
+    def test_vlm_chat_uses_openai_endpoint(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        captured: dict = {}
+        original = llm._post_llama
+        previous = os.environ.get("LLM_BACKEND")
+        os.environ["LLM_BACKEND"] = "vlm"
+
+        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+            captured["url"] = url
+            captured["payload"] = payload
+            captured["backend"] = settings.backend
+            return {"message": {"content": "готово"}}
+
+        llm._post_llama = fake_post
+        try:
+            self.assertEqual(llm._complete("sys", "user", strict=True), "готово")
+        finally:
+            llm._post_llama = original
+            if previous is None:
+                os.environ.pop("LLM_BACKEND", None)
+            else:
+                os.environ["LLM_BACKEND"] = previous
+        self.assertTrue(captured["url"].endswith("/v1/chat/completions"))
+        self.assertEqual(captured["backend"], "vlm")
+        self.assertEqual(captured["payload"]["repetition_penalty"], 1.0)
+        self.assertNotIn("repeat_penalty", captured["payload"])
+        self.assertEqual(captured["payload"]["top_k"], 20)
+        self.assertNotIn("num_ctx", captured["payload"])
+        self.assertGreaterEqual(captured["payload"]["max_tokens"], 256)
+        self.assertLess(captured["payload"]["max_tokens"], 60000)
+
+    def test_qwen_on_vllm_disables_thinking(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        captured: dict = {}
+        original = llm._post_llama
+        previous = os.environ.get("LLM_BACKEND")
+        os.environ["LLM_BACKEND"] = "vlm"
+
+        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+            captured["payload"] = payload
+            return {"message": {"content": "готово"}}
+
+        llm._post_llama = fake_post
+        try:
+            self.assertEqual(llm._complete("sys", "user", model="Qwen3-VL-32B-AWQ"), "готово")
+            self.assertEqual(llm._complete("sys", "user", model="local-model"), "готово")
+        finally:
+            llm._post_llama = original
+            if previous is None:
+                os.environ.pop("LLM_BACKEND", None)
+            else:
+                os.environ["LLM_BACKEND"] = previous
+        self.assertEqual(captured["payload"]["model"], "local-model")
+        self.assertNotIn("chat_template_kwargs", captured["payload"])
+
+    def test_qwen_request_carries_thinking_switch(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        captured: dict = {}
+        original = llm._post_llama
+        previous = os.environ.get("LLM_BACKEND")
+        os.environ["LLM_BACKEND"] = "vlm"
+
+        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+            captured["payload"] = payload
+            return {"message": {"content": "готово"}}
+
+        llm._post_llama = fake_post
+        try:
+            llm._complete("sys", "user", model="Qwen3-VL-32B-AWQ")
+        finally:
+            llm._post_llama = original
+            if previous is None:
+                os.environ.pop("LLM_BACKEND", None)
+            else:
+                os.environ["LLM_BACKEND"] = previous
+        self.assertEqual(captured["payload"]["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_vision_parts_become_text(self) -> None:
+        import app.llm as llm
+
+        piece, done = llm._event_piece(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": [{"type": "text", "text": "Готово."}],
+                            "reasoning_content": "думаю",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+            "VLM",
+            "vlm",
+        )
+        self.assertEqual(piece, "Готово.")
+        self.assertTrue(done)
+
+    def test_single_loaded_model_replaces_a_missing_name(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        previous = os.environ.get("LLM_BACKEND")
+        os.environ["LLM_BACKEND"] = "vlm"
+        original = llm.list_installed_models
+
+        def fake_models() -> list[dict[str, str | int]]:
+            return [{"name": "QuantTrio/Qwen3-VL-32B-Instruct-AWQ", "size": 0}]
+
+        llm.list_installed_models = fake_models
+        try:
+            self.assertEqual(
+                llm.running_model("t-tech/T-lite-it-2.1:q4_K_M"),
+                "QuantTrio/Qwen3-VL-32B-Instruct-AWQ",
+            )
+        finally:
+            llm.list_installed_models = original
+            if previous is None:
+                os.environ.pop("LLM_BACKEND", None)
+            else:
+                os.environ["LLM_BACKEND"] = previous
+
+    def test_server_window_caps_the_request(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        saved = {
+            "LLM_BACKEND": os.environ.get("LLM_BACKEND"),
+            "LLM_NUM_CTX": os.environ.get("LLM_NUM_CTX"),
+        }
+        os.environ["LLM_BACKEND"] = "vlm"
+        os.environ["LLM_NUM_CTX"] = "60000"
+        previous_live = llm._live_context_tokens
+        llm._live_context_tokens = 60000
+        original = llm.list_installed_models
+        llm.list_installed_models = lambda: []
+        try:
+            self.assertEqual(llm.request_context(), 60000)
+            llm._live_context_tokens = 32768
+            self.assertEqual(llm.request_context(), 32768)
+            self.assertEqual(llm._context_from_payload({"data": [{"id": "q", "max_model_len": 60000}]}, "vlm"), 60000)
+        finally:
+            llm.list_installed_models = original
+            llm._live_context_tokens = previous_live
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_vlm_model_list_uses_ids(self) -> None:
+        import app.llm as llm
+
+        models = llm._models_from_payload({"data": [{"id": "t-lite"}]}, "vlm")
+        self.assertEqual(models, [{"name": "t-lite", "size": 0}])
+
+    def test_model_report_names_the_loaded_model(self) -> None:
+        import os
+
+        import app.llm as llm
+
+        saved = {key: os.environ.get(key) for key in ("LLM_BACKEND", "LLM_MODEL", "LLM_REWRITE_MODEL")}
+        os.environ["LLM_BACKEND"] = "vlm"
+        os.environ["LLM_MODEL"] = "Qwen3-VL-32B-AWQ"
+        os.environ["LLM_REWRITE_MODEL"] = "Qwen3-VL-32B-AWQ"
+        original = llm.list_installed_models
+        llm.list_installed_models = lambda: [{"name": "QuantTrio/Qwen3-VL-32B-Instruct-AWQ", "size": 0}]
+        try:
+            report = llm.model_report()
+        finally:
+            llm.list_installed_models = original
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(report["ok"], "no")
+        self.assertEqual(report["configured"], "Qwen3-VL-32B-AWQ")
+        self.assertEqual(report["running"], "QuantTrio/Qwen3-VL-32B-Instruct-AWQ")
+        self.assertIn("QuantTrio/Qwen3-VL-32B-Instruct-AWQ", report["detail"])
+
+
+class NoteTests(unittest.TestCase):
+    def test_note_is_added_before_the_source(self) -> None:
+        from app.prompts import build_user_prompt
+        from app.styles import get_style
+
+        prompt = build_user_prompt("Абзац про поставку.", get_style("simple"), note="Сделай первый абзац короче.")
+        self.assertIn("Сделай первый абзац короче.", prompt)
+        self.assertIn("поменяй только эту часть", prompt)
+        self.assertLess(prompt.index("Сделай первый абзац короче."), prompt.index("Исходный текст:"))
+        self.assertIn("Абзац про поставку.", prompt)
+
+    def test_note_without_a_previous_result_still_reaches_the_model(self) -> None:
+        import app.llm as llm
+        from app.styles import get_style
+
+        prompts: list[str] = []
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return "Короткий первый абзац. Второй абзац на месте."
+
+        llm._complete = fake_complete
+        try:
+            llm.rewrite_text(
+                "Длинный первый абзац про поставку. Второй абзац про склад.",
+                get_style("simple"),
+                note="Сделай первый абзац короче.",
+            )
+        finally:
+            llm._complete = original
+        self.assertIn("Сделай первый абзац короче.", prompts[0])
+        self.assertIn("Длинный первый абзац про поставку.", prompts[0])
+        self.assertNotIn("Текст, который нужно поправить", prompts[0])
+
+    def test_an_ignored_comment_is_asked_again(self) -> None:
+        import app.llm as llm
+        from app.styles import get_style
+
+        prompts: list[str] = []
+        answers = iter(
+            [
+                "Длинный первый абзац про поставку. Второй абзац про склад.",
+                "Короткий первый абзац. Второй абзац про склад.",
+            ]
+        )
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return next(answers)
+
+        llm._complete = fake_complete
+        try:
+            result = llm.rewrite_text(
+                "Длинный первый абзац про поставку. Второй абзац про склад.",
+                get_style("simple"),
+                note="Сделай первый абзац короче.",
+            )
+        finally:
+            llm._complete = original
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("без изменений", prompts[1])
+        self.assertEqual(result, "Короткий первый абзац. Второй абзац про склад.")
+
+    def test_finished_block_is_shown_without_the_draft(self) -> None:
+        import app.llm as llm
+        from app.styles import get_style
+
+        seen: list[str] = []
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, on_delta=None, **kwargs) -> str:
+            if on_delta:
+                on_delta("Черновик")
+            return "Готовый абзац."
+
+        llm._complete = fake_complete
+        try:
+            llm.rewrite_text("Абзац про поставку.", get_style("simple"), on_progress=lambda done, total, text=None: seen.append(text or ""))
+        finally:
+            llm._complete = original
+        self.assertFalse(any("Черновик" in item for item in seen))
+        self.assertTrue(seen[-1].endswith("Готовый абзац."))
+
+    def test_rewrite_request_passes_the_comment(self) -> None:
+        import app.llm as llm
+        from fastapi.testclient import TestClient
+
+        from app import main
+
+        prompts: list[str] = []
+        original = llm._complete
+        original_add = main.add_rewrite
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return "Короткий первый абзац. Второй абзац на месте."
+
+        llm._complete = fake_complete
+        main.add_rewrite = lambda: {"rewrites": 1}
+        main._reset_model_queue()
+        try:
+            response = TestClient(main.app).post(
+                "/api/rewrite",
+                json={
+                    "text": "Длинный первый абзац про поставку. Второй абзац про склад.",
+                    "style": "simple",
+                    "note": "Сделай первый абзац короче.",
+                    "request_id": "note-reaches-model",
+                },
+            )
+        finally:
+            llm._complete = original
+            main.add_rewrite = original_add
+            main._reset_model_queue()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Сделай первый абзац короче.", prompts[0])
+        self.assertIn("поменяй только эту часть", prompts[0])
+
+    def test_comment_highlights_against_the_previous_result(self) -> None:
+        import json
+
+        from fastapi.testclient import TestClient
+
+        from app import main
+
+        original = main.rewrite_text
+        original_add = main.add_rewrite
+
+        def fake(text, style, terms, model, on_progress=None, **kwargs) -> str:
+            return "Новый абзац. Второй остался."
+
+        main.rewrite_text = fake
+        main.add_rewrite = lambda: {"rewrites": 0}
+        main._reset_model_queue()
+        try:
+            response = TestClient(main.app).post(
+                "/api/rewrite",
+                json={
+                    "text": "Совсем другой исходник.",
+                    "revision": "Старый абзац. Второй остался.",
+                    "note": "короче",
+                    "style": "simple",
+                    "request_id": "hl-base",
+                },
+            )
+        finally:
+            main.rewrite_text = original
+            main.add_rewrite = original_add
+            main._reset_model_queue()
+        self.assertEqual(response.status_code, 200)
+        lines = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+        result = next(item for item in lines if item["type"] == "result")
+        unchanged = "".join(segment["text"] for segment in result["segments"] if not segment["kind"])
+        self.assertIn("Второй остался", unchanged)
+
+    def test_comment_on_rewritten_text_edits_the_result(self) -> None:
+        import app.llm as llm
+        from app.styles import get_style
+
+        prompts: list[str] = []
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return "Новый первый абзац про поставку."
+
+        llm._complete = fake_complete
+        try:
+            result = llm.rewrite_text(
+                "Старый исходный абзац про поставку.",
+                get_style("simple"),
+                note="Перепиши первый абзац ещё раз.",
+                revision="Уже переписанный абзац про поставку.",
+            )
+        finally:
+            llm._complete = original
+        self.assertIn("Перепиши первый абзац ещё раз.", prompts[0])
+        self.assertIn("Уже переписанный абзац про поставку.", prompts[0])
+        self.assertIn("Старый исходный абзац про поставку.", prompts[0])
+        self.assertIn("Текст, который нужно поправить:", prompts[0])
+        self.assertIn("Не переписывай текст заново", prompts[0])
+        self.assertEqual(result, "Новый первый абзац про поставку.")
+
+    def test_revision_without_a_note_rewrites_the_source(self) -> None:
+        import app.llm as llm
+        from app.styles import get_style
+
+        prompts: list[str] = []
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return "Свежий вариант про поставку."
+
+        llm._complete = fake_complete
+        try:
+            llm.rewrite_text(
+                "Старый исходный абзац про поставку.",
+                get_style("simple"),
+                revision="Уже переписанный абзац про поставку.",
+            )
+        finally:
+            llm._complete = original
+        self.assertIn("Старый исходный абзац про поставку.", prompts[0])
+        self.assertNotIn("Уже переписанный", prompts[0])
+
+    def test_note_longer_than_the_limit_is_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from app.main import RewriteRequest
+
+        with self.assertRaises(ValidationError):
+            RewriteRequest(text="Абзац.", style="simple", note="а" * 2001)
+
+
 class OllamaFileTests(unittest.TestCase):
     def test_address_without_scheme_becomes_http(self) -> None:
         import os
@@ -580,6 +1043,28 @@ class OllamaFileTests(unittest.TestCase):
             self.assertEqual(os.environ["LLM_BACKEND"], "ollama")
             self.assertEqual(os.environ["LLM_BASE_URL"], "http://192.168.254.20:11434")
             self.assertEqual(os.environ["LLM_REWRITE_MODEL"], "t-lite")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_vlm_backend_in_the_connection_file(self) -> None:
+        import os
+        from pathlib import Path
+        import tempfile
+
+        import app.connection as connection
+
+        saved = {key: os.environ.get(key) for key in ("LLM_BACKEND", "LLM_BASE_URL", "LLM_MODEL")}
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "ollama.txt"
+                path.write_text("backend=vllm\naddress=http://192.168.254.20:8000\n", encoding="utf-8")
+                connection.apply_connection(path)
+            self.assertEqual(os.environ["LLM_BACKEND"], "vlm")
+            self.assertEqual(os.environ["LLM_BASE_URL"], "http://192.168.254.20:8000")
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -800,6 +1285,49 @@ class FactRepairTests(unittest.TestCase):
             llm._complete = original
         self.assertEqual(len(calls), 1)
 
+    def test_comment_reaches_proofread_and_grammar(self) -> None:
+        import app.llm as llm
+
+        prompts: list[str] = []
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return user.split("Исходный текст:\n", 1)[1]
+
+        llm._complete = fake_complete
+        try:
+            clean = "Прирост составил 15% за год. Склад находится в Твери."
+            spelling = llm.proofread_text(clean, note="Проверь запятые в первом предложении.")
+            grammar = llm.proofread_text(
+                "Комиссия ознакомился с актом.",
+                grammar=True,
+                note="Проверь согласование подлежащего.",
+            )
+        finally:
+            llm._complete = original
+        self.assertEqual(spelling.text, clean)
+        self.assertIn("Проверь запятые", prompts[0])
+        self.assertIn("орфографии и пунктуации", prompts[0])
+        self.assertIn("Проверь согласование", prompts[1])
+        self.assertIn("падежа и согласования", prompts[1])
+        self.assertEqual(grammar.text, "Комиссия ознакомился с актом.")
+
+    def test_grammar_check_keeps_a_case_fix(self) -> None:
+        import app.llm as llm
+
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            return "Комиссия ознакомилась с актом."
+
+        llm._complete = fake_complete
+        try:
+            result = llm.proofread_text("Комиссия ознакомился с актом.", grammar=True)
+        finally:
+            llm._complete = original
+        self.assertEqual(result.text, "Комиссия ознакомилась с актом.")
+
     def test_short_proofread_reaches_the_model(self) -> None:
         import app.llm as llm
 
@@ -818,7 +1346,7 @@ class FactRepairTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("Комиссия", result.text)
 
-    def test_long_clean_proofread_skips_the_model(self) -> None:
+    def test_long_clean_proofread_asks_the_model(self) -> None:
         import app.llm as llm
 
         calls: list[str] = []
@@ -826,7 +1354,7 @@ class FactRepairTests(unittest.TestCase):
 
         def fake_complete(system: str, user: str, **kwargs) -> str:
             calls.append(user)
-            return user
+            return user.split("Исходный текст:\n", 1)[-1]
 
         llm._complete = fake_complete
         try:
@@ -834,8 +1362,9 @@ class FactRepairTests(unittest.TestCase):
             result = llm.proofread_text(source)
         finally:
             llm._complete = original
-        self.assertEqual(calls, [])
-        self.assertEqual(result.text, source)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Прирост составил 15% за год.", result.text)
+        self.assertIn("Склад находится в Твери.", result.text)
 
     def test_ollama_client_skips_the_system_proxy(self) -> None:
         import app.llm as llm
@@ -851,7 +1380,7 @@ class FactRepairTests(unittest.TestCase):
         original = llm._post_stream
         original_sleep = llm.time.sleep
 
-        def fake_stream(url: str, payload: dict, settings) -> dict:
+        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
             calls.append(1)
             if len(calls) < 4:
                 raise llm.LLMError(
@@ -877,7 +1406,7 @@ class FactRepairTests(unittest.TestCase):
         calls: list[int] = []
         original = llm._post_stream
 
-        def fake_stream(url: str, payload: dict, settings) -> dict:
+        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
             calls.append(1)
             raise llm.LLMError("Ollama отклонила запрос: model not found", status_code=502)
 
@@ -898,7 +1427,7 @@ class FactRepairTests(unittest.TestCase):
         calls: list[int] = []
         original = llm._post_stream
 
-        def fake_stream(url: str, payload: dict, settings) -> dict:
+        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
             calls.append(1)
             raise llm._transport_failure(httpx.ConnectError("refused"), "Ollama", settings.base_url)
 
@@ -1030,7 +1559,7 @@ class FactRepairTests(unittest.TestCase):
 
         from app import main
 
-        def fake_rewrite(text, style, terms, model, on_progress=None):
+        def fake_rewrite(text, style, terms, model, on_progress=None, **kwargs):
             return "Готово."
 
         def denied():
@@ -1062,7 +1591,7 @@ class FactRepairTests(unittest.TestCase):
 
         from app import main
 
-        def broken(text, style, terms, model, on_progress=None):
+        def broken(text, style, terms, model, on_progress=None, **kwargs):
             raise RuntimeError("сломанный кусок")
 
         original_rewrite = main.rewrite_text
@@ -1239,6 +1768,178 @@ class RemovedCommaTests(unittest.TestCase):
         segments = highlight_proofread("Он сказал что придёт.", "Он сказал, что придёт.")
         marked = "".join(segment["text"] or "" for segment in segments if segment["kind"] == "punctuation")
         self.assertIn(",", marked)
+
+
+def setUpModule() -> None:
+    import os
+
+    os.environ["MONITOR"] = "0"
+
+
+class MonitorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        import app.monitor as monitor
+
+        self.saved = {key: os.environ.get(key) for key in ("MONITOR", "MONITOR_FILE", "MODEL_ADMIN_KEY")}
+        self.folder = tempfile.TemporaryDirectory()
+        os.environ["MONITOR"] = "1"
+        os.environ["MONITOR_FILE"] = str(Path(self.folder.name) / "monitor.jsonl")
+        os.environ["MODEL_ADMIN_KEY"] = "local-admin"
+        monitor._visits.clear()
+        monitor._probe = None
+        monitor._store_problem_at = 0.0
+        self.monitor = monitor
+
+    def tearDown(self) -> None:
+        import os
+
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.folder.cleanup()
+
+    def test_names_from_a_netbios_answer(self) -> None:
+        import struct
+
+        import app.identity as identity
+
+        def record(label: str, suffix: int, group: bool = False) -> bytes:
+            raw = label.encode("latin1").ljust(15)[:15] + bytes([suffix])
+            flags = 0x8000 if group else 0x0400
+            return raw + struct.pack(">H", flags)
+
+        encoded = identity._encode_netbios_name("*", 0)
+        question = bytes([32]) + encoded + bytes([0]) + struct.pack(">HH", 0x0021, 0x0001)
+        body = bytes([3]) + record("OFFICE", 0, group=True) + record("OFFICE-PC", 0) + record("IVANOVA", 3)
+        answer = bytes([0xC0, 0x0C]) + struct.pack(">HHIH", 0x0021, 0x0001, 0, len(body)) + body
+        header = struct.pack(">HHHHHH", 1, 0x8400, 1, 1, 0, 0)
+        computer, user = identity.parse_netbios(header + question + answer)
+        self.assertEqual(computer, "OFFICE-PC")
+        self.assertEqual(user, "IVANOVA")
+
+    def test_private_addresses_are_the_local_network(self) -> None:
+        import socket
+
+        import app.identity as identity
+
+        self.assertTrue(identity.is_private("10.1.1.5"))
+        self.assertTrue(identity.is_private("172.16.0.4"))
+        self.assertTrue(identity.is_private("192.168.1.20"))
+        self.assertFalse(identity.is_private("172.32.0.4"))
+        self.assertFalse(identity.is_private("8.8.8.8"))
+        self.assertTrue(identity.is_loopback("127.0.0.1"))
+        self.assertEqual(identity._ignore_ourselves(socket.gethostname(), "someone"), ("", ""))
+        self.assertEqual(identity._ignore_ourselves("OTHER-PC", "PETROV"), ("OTHER-PC", "PETROV"))
+
+    def test_this_computer_is_named_without_a_network_query(self) -> None:
+        import getpass
+        import socket
+
+        import app.identity as identity
+
+        computer, user = identity.describe("127.0.0.1")
+        self.assertEqual(computer, socket.gethostname())
+        self.assertEqual(user, getpass.getuser())
+
+    def test_counts_people_and_seconds_per_thousand_characters(self) -> None:
+        import json
+        from pathlib import Path
+
+        self.monitor.record_visit("", "b11111111")
+        self.monitor.record_visit("", "b11111111")
+        self.monitor.record_visit("", "b22222222")
+        self.monitor.record_job(
+            ip="",
+            browser="b11111111",
+            mode="rewrite",
+            model="t-lite",
+            chars=2000,
+            queue_ms=300,
+            model_ms=4000,
+            first_ms=800,
+            ok=True,
+            kind="ok",
+        )
+        self.monitor.record_job(
+            ip="",
+            browser="b22222222",
+            mode="proofread",
+            model="t-lite",
+            chars=1000,
+            queue_ms=0,
+            model_ms=None,
+            first_ms=None,
+            ok=False,
+            kind="connect",
+            error="Не удалось подключиться",
+        )
+        report = self.monitor.summary({"running": 0, "waiting": 0, "limit": 8})
+        self.assertEqual(report["periods"]["day"]["visitors"], 2)
+        self.assertEqual(report["periods"]["day"]["active"], 2)
+        self.assertEqual(report["periods"]["day"]["requests"], 2)
+        self.assertAlmostEqual(report["speed"]["rewrite"], 2.0)
+        self.assertIsNone(report["speed"]["proofread"])
+        self.assertEqual(report["errors"]["connect"], 1)
+        saved = json.loads(Path(self.monitor.log_path()).read_text(encoding="utf-8").splitlines()[-1])
+        self.assertNotIn("text", saved)
+        self.assertEqual(len([line for line in Path(self.monitor.log_path()).read_text(encoding="utf-8").splitlines() if '"visit"' in line]), 2)
+
+    def test_a_full_queue_is_reported_ahead_of_a_quiet_model(self) -> None:
+        self.monitor.record_probe(False, "Нет связи с моделью")
+        full = self.monitor.summary({"running": 1, "waiting": 8, "limit": 8})
+        self.assertEqual(full["state"], "queue")
+        self.assertEqual(full["state_label"], "Очередь заполнена")
+        down = self.monitor.summary({"running": 0, "waiting": 0, "limit": 8})
+        self.assertEqual(down["state"], "down")
+
+    def test_failure_kinds(self) -> None:
+        self.assertEqual(self.monitor.failure_kind("Запрос остановлен.", 499), "cancelled")
+        self.assertEqual(self.monitor.failure_kind("Очередь заполнена. Попробуйте через несколько минут."), "queue_full")
+        self.assertEqual(self.monitor.failure_kind("Модель не ответила вовремя.", 504), "timeout")
+        self.assertEqual(self.monitor.failure_kind("Не удалось подключиться к Ollama.", 503), "connect")
+        self.assertEqual(self.monitor.failure_kind("Модель вернула пустой ответ."), "empty")
+
+    def test_monitor_page_is_closed_without_the_admin_key(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        self.monitor.record_probe(True, "Модель на связи, в списке 1.")
+        client = TestClient(app)
+        page = client.get("/monitor")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Наблюдение", page.text)
+        denied = client.get("/api/monitor")
+        self.assertEqual(denied.status_code, 403)
+        allowed = client.get("/api/monitor", headers={"X-Model-Key": "local-admin"})
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.json()["state"], "up")
+        self.assertIn(allowed.json()["model"]["ok"], ("yes", "no"))
+        self.assertTrue(allowed.json()["model"]["detail"])
+        self.assertIn("periods", allowed.json())
+        shared = client.get(
+            "/api/monitor?key=local-admin",
+            headers={"Origin": "http://10.0.0.8:3000"},
+        )
+        self.assertEqual(shared.status_code, 200)
+        self.assertEqual(shared.headers.get("access-control-allow-origin"), "*")
+        self.assertEqual(client.get("/api/monitor?key=wrong").status_code, 403)
+        preflight = client.options(
+            "/api/monitor",
+            headers={
+                "Origin": "http://10.0.0.8:3000",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-Model-Key",
+            },
+        )
+        self.assertEqual(preflight.status_code, 204)
+        self.assertIn("x-model-key", preflight.headers.get("access-control-allow-headers", "").lower())
 
 
 if __name__ == "__main__":

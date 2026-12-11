@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block title %}Наблюдение: Рерайтер{% endblock %}
+{% block description %}Состояние рерайтера, число пользователей и время обработки.{% endblock %}
+{% block bodyclass %}page-monitor{% endblock %}
+
+{% block main %}
+<header class="head">
+  <h1 class="head__title">Наблюдение</h1>
+  <p class="t-lead head__lead">
+    Состояние службы, сколько человек заходит и сколько секунд модель тратит на 1000 знаков.
+    Текст документов здесь не хранится.
+  </p>
+</header>
+
+<p class="form-error" id="monitor-error" hidden></p>
+
+<section class="card page-card" id="monitor-lock">
+  <p>Страница для администратора. Нужен тот же ключ, что и для выбора модели.</p>
+  <button type="button" class="btn btn--primary" id="monitor-key">Ввести ключ</button>
+</section>
+
+<div id="monitor-body" hidden>
+  <section class="card page-card monitor-status">
+    <div class="monitor-status__row">
+      <p class="monitor-state" id="monitor-state">Проверяю модель</p>
+      <button type="button" class="btn btn--secondary" id="monitor-refresh">Обновить</button>
+    </div>
+    <p class="hint" id="monitor-probe"></p>
+    <p class="hint" id="monitor-model"></p>
+    <p class="hint" id="monitor-queue"></p>
+    <p class="hint" id="monitor-share">
+      Другой сайт забирает эти данные запросом GET /api/monitor.
+      Ключ передаётся заголовком X-Model-Key или параметром ?key=.
+    </p>
+    <p class="form-error" id="monitor-data" hidden>Папка data не записывается.</p>
+  </section>
+
+  <section class="monitor-grid" aria-label="Посетители и запросы">
+    <article class="card page-card monitor-stat">
+      <h2>Сегодня</h2>
+      <p class="monitor-num" id="day-visitors">0</p>
+      <p class="hint" id="day-detail">заходили</p>
+    </article>
+    <article class="card page-card monitor-stat">
+      <h2>7 дней</h2>
+      <p class="monitor-num" id="week-visitors">0</p>
+      <p class="hint" id="week-detail">заходили</p>
+    </article>
+    <article class="card page-card monitor-stat">
+      <h2>30 дней</h2>
+      <p class="monitor-num" id="month-visitors">0</p>
+      <p class="hint" id="month-detail">заходили</p>
+    </article>
+  </section>
+
+  <section class="card page-card">
+    <h2>Скорость модели</h2>
+    <p class="hint">Секунд на 1000 знаков за 7 дней. Это время работы модели, без ожидания в очереди.</p>
+    <div class="monitor-speed" id="monitor-speed"></div>
+    <p class="hint" id="monitor-errors"></p>
+  </section>
+
+  <section class="card page-card">
+    <h2>Кто заходил за 30 дней</h2>
+    <p class="hint">
+      Адрес берётся из локальной сети. Имя компьютера и имя пользователя Windows
+      появляются, если компьютер отвечает на запрос имени: браузер их не присылает.
+      Свой компьютер, открывший программу напрямую, определяется сразу.
+      Через Docker часто виден только адрес шлюза.
+    </p>
+    <div class="monitor-table-wrap">
+      <table class="monitor-table" id="monitor-people">
+        <thead>
+          <tr>
+            <th scope="col">Кто</th>
+            <th scope="col">Адрес</th>
+            <th scope="col">Запросы</th>
+            <th scope="col">Последний раз</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card page-card">
+    <h2>Последние запросы</h2>
+    <div class="monitor-table-wrap">
+      <table class="monitor-table monitor-table--jobs" id="monitor-jobs">
+        <thead>
+          <tr>
+            <th scope="col">Когда</th>
+            <th scope="col">Кто</th>
+            <th scope="col">Режим</th>
+            <th scope="col">Знаков</th>
+            <th scope="col">Очередь</th>
+            <th scope="col">Время</th>
+            <th scope="col">На 1000</th>
+            <th scope="col">Итог</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/monitor.js?v=3"></script>
+{% endblock %}

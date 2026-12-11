@@ -66,12 +66,7 @@
       <div class="styles" role="radiogroup" aria-labelledby="style-label">
         {% for style in styles %}
         <label class="style-card">
-          <input
-            type="radio"
-            name="style"
-            value="{{ style.id }}"
-            {% if loop.first %}checked{% endif %}
-          />
+          <input type="radio" name="style" value="{{ style.id }}" {% if loop.first %}checked{% endif %} />
           <span {% if style.id == "simple" %}id="style-simple-label"{% endif %}>{{ style.name }}</span>
         </label>
         {% endfor %}
@@ -148,18 +143,44 @@
         data-placeholder="Вставьте сюда абзац, статью или служебный текст…"
         data-empty="true"
       ></div>
+      <button type="button" class="pane-resize" data-edge="inner" aria-label="Изменить размер обоих окон"></button>
     </section>
 
     <section class="card editor result-panel">
       <div class="editor__head">
         <h2 class="editor__title" id="result-title">Переписанный текст</h2>
         <button type="button" class="ghost" id="copy-btn" hidden>Копировать</button>
+        <p class="result-status" id="result-status" hidden></p>
       </div>
       <p class="legend" id="result-legend"></p>
       <p class="stats" id="result-stats" hidden></p>
       <div class="result" id="result" aria-live="polite">
         <p class="placeholder">Здесь появится переписанный текст.</p>
       </div>
+      <button type="button" class="pane-resize" data-edge="outer" aria-label="Изменить размер обоих окон"></button>
+    </section>
+
+    <section class="card comment-card" id="note-block">
+    <div class="comment-card__head">
+      <label class="t-label control__label" for="note">Комментарий</label>
+      <button type="button" class="ghost" id="note-history-btn" aria-expanded="false" aria-controls="note-history">История</button>
+    </div>
+    <textarea
+      id="note"
+      class="note-field"
+      name="note"
+      rows="2"
+      maxlength="2000"
+      placeholder="Например: перепиши первый абзац ещё раз"
+    ></textarea>
+    <div class="comment-card__bar">
+      <button type="submit" class="btn btn--primary" id="note-submit">Переписать</button>
+    </div>
+    <p class="hint" id="note-hint">Можно указать в любом режиме. После запроса готовый текст становится исходным, а комментарий переносится в историю. Подсветка показывает, что изменилось относительно прошлой операции.</p>
+    <div class="note-history" id="note-history" hidden>
+      <p class="hint" id="note-history-empty">Для этого текста комментариев ещё нет.</p>
+      <ol class="note-history__list" id="note-history-list"></ol>
+    </div>
     </section>
   </div>
 </form>
@@ -167,5 +188,5 @@
 
 {% block scripts %}
 <script src="/static/highlight.js?v=22"></script>
-<script src="/static/app.js?v=39"></script>
+<script src="/static/app.js?v=49"></script>
 {% endblock %}

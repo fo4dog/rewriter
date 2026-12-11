@@ -1,4 +1,6 @@
-# Адрес Ollama. Сменили сервер — поправьте address и запустите Rewriter.exe снова.
+# Адрес модели. Сменили сервер — поправьте address и запустите Rewriter.exe снова.
+# backend: ollama (порт 11434), llama (обычно 8080) или vlm (vLLM, обычно 8000).
+# backend=ollama
 address=http://127.0.0.1:11434
 model=t-tech/T-lite-it-2.1:q4_K_M
 port=8181

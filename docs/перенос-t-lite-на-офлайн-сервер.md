@@ -1,6 +1,6 @@
 # Перенос T-lite на офлайн-сервер
 
-Модель **не входит** в Docker-образ `ofline`. Её нужно отдельно скопировать на сервер, где крутится Ollama (`LLM_BASE_URL` в `ofline/docker-compose.yml`, сейчас `http://192.168.254.20:11434`).
+Модель **не входит** в Docker-образ `ofline`. Офлайн-сайт сам ходит в vLLM: `LLM_BACKEND=vlm`, `LLM_BASE_URL=http://192.168.254.21:8000`, модель `Qwen3-VL-32B-AWQ`, окно `LLM_NUM_CTX=60000`. Ниже — как раньше зарегистрировать веса T-lite в Ollama, если vLLM на сервере нет.
 
 Имя модели в приложении должно совпасть один в один:
 
@@ -63,9 +63,10 @@ ollama list
 ollama run t-tech/T-lite-it-2.1:q4_K_M "Кратко: два плюс два"
 ```
 
-4. Ollama должна быть доступна с машины, где крутится контейнер `rewriter`. В `ofline/docker-compose.yml`:
+4. Ollama должна быть доступна с машины, где крутится контейнер `rewriter`. Сейчас compose уже указывает на vLLM и эти строки менять не нужно. Чтобы вернуть сайт на Ollama, в `ofline/docker-compose.yml` поставьте:
 
 ```yaml
+LLM_BACKEND: "ollama"
 LLM_BASE_URL: "http://192.168.254.20:11434"
 LLM_REWRITE_MODEL: "t-tech/T-lite-it-2.1:q4_K_M"
 LLM_PROOFREAD_MODEL: "t-tech/T-lite-it-2.1:q4_K_M"

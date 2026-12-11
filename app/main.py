@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 import traceback
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -27,10 +28,12 @@ from app.llm import (
     LLMSettings,
     bind_cancel_token,
     list_installed_models,
+    model_report,
     proofread_text,
     reset_cancel_token,
     rewrite_text,
 )
+from app import monitor
 from app.stats import add_rewrite, load_stats, set_app_like
 from app.store import StoreError
 from app.styles import get_style, list_styles
@@ -38,7 +41,47 @@ from app.paths import bundle_root
 from app.terms import add_term, load_terms, remove_term, update_term
 
 BASE_DIR = bundle_root()
-app = FastAPI(title="Рерайтер")
+
+
+def _run_probe() -> None:
+    try:
+        models = list_installed_models()
+    except LLMError as exc:
+        monitor.record_probe(False, exc.message)
+        return
+    except Exception as exc:
+        monitor.record_probe(False, _unexpected_failure(exc))
+        return
+    report = model_report()
+    if report["ok"] == "yes":
+        detail = report["detail"]
+    else:
+        detail = f"Модель на связи, в списке {len(models)}. {report['detail']}"
+    monitor.record_probe(True, detail)
+
+
+async def _probe_loop() -> None:
+    try:
+        await asyncio.sleep(20)
+        while True:
+            await asyncio.to_thread(_run_probe)
+            await asyncio.sleep(120)
+    except asyncio.CancelledError:
+        return
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = asyncio.create_task(_probe_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="Рерайтер", lifespan=_lifespan)
 _STREAM_API = {"/api/rewrite", "/api/proofread"}
 
 
@@ -59,8 +102,40 @@ class _PlainStream:
         await self.asgi(scope, receive, send)
 
 
+class _MonitorCors:
+    """Let another site read GET /api/monitor. The admin key is still required."""
+
+    def __init__(self, asgi):
+        self.asgi = asgi
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("path") != "/api/monitor":
+            await self.asgi(scope, receive, send)
+            return
+
+        async def send_cors(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                headers.extend(
+                    [
+                        (b"access-control-allow-origin", b"*"),
+                        (b"access-control-allow-methods", b"GET, OPTIONS"),
+                        (b"access-control-allow-headers", b"X-Model-Key, Content-Type"),
+                    ]
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        if scope.get("method") == "OPTIONS":
+            await send_cors({"type": "http.response.start", "status": 204, "headers": []})
+            await send_cors({"type": "http.response.body", "body": b""})
+            return
+        await self.asgi(scope, receive, send_cors)
+
+
 app.add_middleware(GZipMiddleware, minimum_size=512)
 app.add_middleware(_PlainStream)
+app.add_middleware(_MonitorCors)
 _llm_lock = asyncio.Lock()
 _QUEUE_LIMIT = 8
 _QUEUE_FULL = "Очередь заполнена. Попробуйте через несколько минут."
@@ -96,6 +171,8 @@ class RewriteRequest(BaseModel):
     style: str
     model: str | None = None
     request_id: str | None = None
+    note: str = ""
+    revision: str = ""
 
     @field_validator("text", mode="before")
     @classmethod
@@ -103,6 +180,22 @@ class RewriteRequest(BaseModel):
         if not isinstance(value, str):
             raise ValueError("Введите текст для переписывания.")
         return _clean_input(value, "Введите текст для переписывания.")
+
+    @field_validator("note", "revision", mode="before")
+    @classmethod
+    def optional_text(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Комментарий должен быть текстом.")
+        return value.encode("utf-8", "replace").decode("utf-8").strip()
+
+    @field_validator("note")
+    @classmethod
+    def note_limit(cls, value: str) -> str:
+        if len(value) > 2000:
+            raise ValueError("Комментарий длиннее 2000 знаков.")
+        return value
 
 
 class RewriteResponse(BaseModel):
@@ -116,6 +209,7 @@ class ProofreadRequest(BaseModel):
     grammar: bool = False
     model: str | None = None
     request_id: str | None = None
+    note: str = ""
 
     @field_validator("text", mode="before")
     @classmethod
@@ -123,6 +217,22 @@ class ProofreadRequest(BaseModel):
         if not isinstance(value, str):
             raise ValueError("Введите текст для проверки.")
         return _clean_input(value, "Введите текст для проверки.")
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def optional_note(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Комментарий должен быть текстом.")
+        return value.encode("utf-8", "replace").decode("utf-8").strip()
+
+    @field_validator("note")
+    @classmethod
+    def note_limit(cls, value: str) -> str:
+        if len(value) > 2000:
+            raise ValueError("Комментарий длиннее 2000 знаков.")
+        return value
 
 
 class StopRequest(BaseModel):
@@ -223,12 +333,22 @@ def _admin_key() -> str:
     return os.getenv("MODEL_ADMIN_KEY", "").strip()
 
 
-def _model_key_ok(request: Request) -> bool:
+def _key_matches(provided: str) -> bool:
     expected = _admin_key()
-    provided = (request.headers.get("x-model-key") or "").strip()
+    provided = provided.strip()
     if not expected or not provided or len(provided) != len(expected):
         return False
     return secrets.compare_digest(provided, expected)
+
+
+def _model_key_ok(request: Request) -> bool:
+    return _key_matches(request.headers.get("x-model-key") or "")
+
+
+def _monitor_key_ok(request: Request) -> bool:
+    if _model_key_ok(request):
+        return True
+    return _key_matches(request.query_params.get("key") or "")
 
 
 def _configured_models() -> set[str]:
@@ -254,7 +374,7 @@ async def _resolve_model(value: str | None) -> str | None:
             raise HTTPException(status_code=422, detail="Этой модели нет в списке.") from None
         return chosen
     if chosen not in installed:
-        where = "llama.cpp" if LLMSettings.from_env().backend == "llama" else "Ollama"
+        where = {"llama": "llama.cpp", "vlm": "VLM"}.get(LLMSettings.from_env().backend, "Ollama")
         raise HTTPException(status_code=422, detail=f"Этой модели нет в {where}.")
     return chosen
 
@@ -375,18 +495,58 @@ def _release_model() -> None:
         _llm_lock.release()
 
 
+def _client(request: Request) -> tuple[str, str]:
+    host = request.client.host if request.client else ""
+    return host, monitor.browser_id(request.headers.get("x-browser"))
+
+
+def _queue_now() -> dict[str, int]:
+    return {
+        "running": 1 if _running is not None else 0,
+        "waiting": len(_waiting),
+        "limit": _QUEUE_LIMIT,
+    }
+
+
+def _note_queue_full(request: Request, mode: str, model: str, chars: int) -> None:
+    ip, browser = _client(request)
+    monitor.record_job(
+        ip=ip,
+        browser=browser,
+        mode=mode,
+        model=model,
+        chars=chars,
+        queue_ms=0,
+        model_ms=None,
+        first_ms=None,
+        ok=False,
+        kind="queue_full",
+        error=_QUEUE_FULL,
+    )
+
+
 def _stream_job(
     request: Request,
     produce,
     request_id: str | None = None,
     chars: int = 0,
+    mode: str = "rewrite",
+    model: str = "",
 ) -> StreamingResponse:
     token = CancelToken()
     _remember_job(request_id, token)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    ip, browser = _client(request)
+    outcome = {"ok": False, "kind": "error", "error": ""}
+    queued_at = 0.0
+    model_started = 0.0
+    first_at = 0.0
 
     def on_progress(done: int, total: int, text: str | None = None) -> None:
+        nonlocal first_at
+        if text and not first_at:
+            first_at = time.monotonic()
         event: dict[str, int | str] = {"type": "progress", "done": done, "total": total}
         if text:
             event["text"] = text
@@ -405,14 +565,17 @@ def _stream_job(
     watcher = asyncio.create_task(watch())
 
     async def worker() -> None:
+        nonlocal queued_at, model_started, outcome
         reset = bind_cancel_token(token)
         context = contextvars.copy_context()
         ticket = _Ticket(chars, token)
         acquired = False
         try:
+            queued_at = time.monotonic()
             if token.cancelled():
                 raise LLMError("Запрос остановлен.", status_code=499)
             if not _enqueue(ticket):
+                outcome = {"ok": False, "kind": "queue_full", "error": _QUEUE_FULL}
                 await queue.put({"type": "error", "detail": _QUEUE_FULL})
                 return
             while not ticket.turn.is_set():
@@ -431,14 +594,45 @@ def _stream_job(
             ticket.acquired = True
             if token.cancelled():
                 raise LLMError("Запрос остановлен.", status_code=499)
+            model_started = time.monotonic()
             value = await asyncio.to_thread(context.run, produce, on_progress)
+            outcome = {"ok": True, "kind": "ok", "error": ""}
             await queue.put({"type": "result", **value})
         except LLMError as exc:
+            outcome = {
+                "ok": False,
+                "kind": monitor.failure_kind(exc.message, exc.status_code),
+                "error": exc.message,
+            }
             await queue.put({"type": "error", "detail": exc.message})
         except Exception as exc:
             traceback.print_exc()
-            await queue.put({"type": "error", "detail": _unexpected_failure(exc)})
+            message = _unexpected_failure(exc)
+            outcome = {"ok": False, "kind": "error", "error": message}
+            await queue.put({"type": "error", "detail": message})
         finally:
+            finished = time.monotonic()
+            if queued_at and model_started:
+                queue_ms = int((model_started - queued_at) * 1000)
+            elif queued_at:
+                queue_ms = int((finished - queued_at) * 1000)
+            else:
+                queue_ms = None
+            model_ms = int((finished - model_started) * 1000) if model_started else None
+            first_ms = int((first_at - queued_at) * 1000) if queued_at and first_at else None
+            monitor.record_job(
+                ip=ip,
+                browser=browser,
+                mode=mode,
+                model=model,
+                chars=chars,
+                queue_ms=queue_ms,
+                model_ms=model_ms,
+                first_ms=first_ms,
+                ok=bool(outcome["ok"]),
+                kind=str(outcome["kind"]),
+                error=str(outcome["error"]),
+            )
             if acquired:
                 _release_model()
             _handoff(ticket)
@@ -594,23 +788,37 @@ async def rewrite(payload: RewriteRequest, request: Request) -> StreamingRespons
     if style is None:
         raise HTTPException(status_code=422, detail="Неизвестный стиль.")
 
+    chars = len(payload.revision if payload.note and payload.revision else payload.text)
     if _queue_full():
+        _note_queue_full(request, "rewrite", LLMSettings.from_env().rewrite_model, chars)
         raise HTTPException(status_code=429, detail=_QUEUE_FULL)
     model = await _resolve_model(payload.model) if _model_key_ok(request) else None
     terms = load_terms()
 
     def produce(on_progress) -> dict:
-        result = rewrite_text(payload.text, style, terms, model, on_progress=on_progress)
+        result = rewrite_text(
+            payload.text,
+            style,
+            terms,
+            model,
+            on_progress=on_progress,
+            note=payload.note,
+            revision=payload.revision,
+        )
         try:
             rewrites = add_rewrite()["rewrites"]
         except (StoreError, OSError):
+            monitor.note_store_problem()
             try:
                 rewrites = load_stats()["rewrites"]
             except OSError:
                 rewrites = 0
         return {
             "result": result,
-            "segments": highlight_rewrite(payload.text, result),
+            "segments": highlight_rewrite(
+                payload.revision if payload.note.strip() and payload.revision.strip() else payload.text,
+                result,
+            ),
             "rewrites": rewrites,
         }
 
@@ -618,13 +826,16 @@ async def rewrite(payload: RewriteRequest, request: Request) -> StreamingRespons
         request,
         produce,
         request_id=_job_id(payload.request_id),
-        chars=len(payload.text),
+        chars=chars,
+        mode="rewrite",
+        model=model or LLMSettings.from_env().rewrite_model,
     )
 
 
 @app.post("/api/proofread")
 async def proofread(payload: ProofreadRequest, request: Request) -> StreamingResponse:
     if _queue_full():
+        _note_queue_full(request, "grammar" if payload.grammar else "proofread", LLMSettings.from_env().proofread_model, len(payload.text))
         raise HTTPException(status_code=429, detail=_QUEUE_FULL)
     model = await _resolve_model(payload.model) if _model_key_ok(request) else None
     terms = load_terms()
@@ -636,6 +847,7 @@ async def proofread(payload: ProofreadRequest, request: Request) -> StreamingRes
             grammar=payload.grammar,
             model=model,
             on_progress=on_progress,
+            note=payload.note,
         )
         return {
             "result": result.text,
@@ -652,7 +864,32 @@ async def proofread(payload: ProofreadRequest, request: Request) -> StreamingRes
         produce,
         request_id=_job_id(payload.request_id),
         chars=len(payload.text),
+        mode="grammar" if payload.grammar else "proofread",
+        model=model or LLMSettings.from_env().proofread_model,
     )
+
+
+@app.post("/api/visit")
+async def visit(request: Request) -> dict[str, bool]:
+    ip, browser = _client(request)
+    await asyncio.to_thread(monitor.record_visit, ip, browser)
+    return {"ok": True}
+
+
+@app.get("/monitor", response_class=HTMLResponse)
+async def monitor_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "monitor.html", {})
+
+
+@app.get("/api/monitor")
+async def monitor_api(request: Request) -> dict[str, object]:
+    if not _monitor_key_ok(request):
+        raise HTTPException(status_code=403, detail="Наблюдение доступно только администратору.")
+    if monitor.probe_due():
+        asyncio.create_task(asyncio.to_thread(_run_probe))
+    payload = monitor.summary(_queue_now())
+    payload["model"] = model_report()
+    return payload
 
 
 @app.get("/api/stats")

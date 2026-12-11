@@ -6,6 +6,28 @@ CHUNK_LIMIT = 1400
 REWRITE_CHUNK_LIMIT = 3200
 CONTEXT_CHARS = 240
 
+
+def chunk_limit_for(ctx: int, *, proofread: bool = False) -> int:
+    """Characters sent to the model in one request.
+
+    A 4096-token window keeps the short pieces the laptop was tuned for.
+    A wider window, such as the 60000-token vLLM server, takes a longer
+    piece so one document is not a chain of tiny requests.
+    """
+    base = CHUNK_LIMIT if proofread else REWRITE_CHUNK_LIMIT
+    if ctx <= 4096:
+        return base
+    share = 0.22 if proofread else 0.45
+    cap = 8000 if proofread else 28000
+    return max(base, min(cap, int(ctx * share)))
+
+
+def anchor_budget(ctx: int) -> int:
+    """How much original text may sit beside the piece being revised."""
+    if ctx <= 4096:
+        return 2500
+    return min(36000, max(2500, int(ctx * 0.6)))
+
 _SPLIT_RE = re.compile(r"(?<=[.!?…])(\s+)")
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
 _FACT_RE = re.compile(

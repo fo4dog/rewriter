@@ -13,15 +13,18 @@ import httpx
 
 from app.chunks import (
     REWRITE_CHUNK_LIMIT,
+    anchor_budget,
+    chunk_limit_for,
     context_tail,
     extract_facts,
-    should_proofread_chunk,
     should_retry,
     split_chunks,
 )
 from app.proofread_guard import constrain_proofread, restore_guillemets
 from app.prompts import (
+    EDIT_PROMPT,
     GRAMMAR_PROMPT,
+    NOTE_OVERRIDE,
     PROOFREAD_PROMPT,
     SYSTEM_PROMPT,
     build_proofread_prompt,
@@ -127,22 +130,38 @@ _LLAMA_BACKENDS = {
     "llama-cpp-kepler",
     "llama-cpp-kepler:sm35",
 }
+_VLM_BACKENDS = {"vlm", "vllm", "v-llm"}
+_OPENAI_BACKENDS = {"llama", "vlm"}
 
 
 def _backend_from_env() -> str:
     raw = os.getenv("LLM_BACKEND", "ollama").strip().lower().replace("_", "-")
     if raw in _LLAMA_BACKENDS:
         return "llama"
+    if raw in _VLM_BACKENDS:
+        return "vlm"
     if raw in {"", "ollama"}:
         return "ollama"
     raise LLMError(
-        "Неизвестный LLM_BACKEND. Допустимо ollama или llama.",
+        "Неизвестный LLM_BACKEND. Допустимо ollama, llama или vlm.",
         status_code=500,
     )
 
 
 def _service_name(backend: str) -> str:
-    return "llama.cpp" if backend == "llama" else "Ollama"
+    if backend == "llama":
+        return "llama.cpp"
+    if backend == "vlm":
+        return "VLM"
+    return "Ollama"
+
+
+def _model_place(backend: str) -> str:
+    if backend == "llama":
+        return "загружена в llama.cpp"
+    if backend == "vlm":
+        return "загружена в VLM"
+    return "установлена в Ollama"
 
 
 @dataclass(frozen=True)
@@ -274,7 +293,7 @@ def split_uncertain(raw: str) -> tuple[str, list[str]]:
     return text.strip(), unique
 
 
-def context_limit() -> int:
+def _env_context() -> int:
     """Maximum context in tokens. Set LLM_NUM_CTX in docker-compose.yml."""
     raw = os.getenv("LLM_NUM_CTX", "4096").strip()
     try:
@@ -282,6 +301,47 @@ def context_limit() -> int:
     except ValueError:
         value = 4096
     return max(512, value)
+
+
+_live_context_tokens: int | None = None
+
+
+def _context_from_payload(payload: dict, backend: str) -> int | None:
+    """vLLM reports max_model_len next to each model id."""
+    if backend not in _OPENAI_BACKENDS:
+        return None
+    best = 0
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("max_model_len")
+        if isinstance(raw, int) and raw > best:
+            best = raw
+    return best or None
+
+
+def context_limit() -> int:
+    """Maximum context in tokens. Set LLM_NUM_CTX in docker-compose.yml."""
+    return _env_context()
+
+
+def request_context() -> int:
+    """Tokens one request may use.
+
+    vLLM publishes max_model_len. A piece stays inside both that window
+    and LLM_NUM_CTX. Other backends use LLM_NUM_CTX only.
+    """
+    env_cap = context_limit()
+    try:
+        if _backend_from_env() != "vlm":
+            return env_cap
+        list_installed_models()
+    except LLMError:
+        return env_cap
+    live = _live_context_tokens
+    if not live:
+        return env_cap
+    return max(512, min(env_cap, live))
 
 
 def fit_num_ctx(*parts: str, cap: int | None = None, floor: int = 512) -> int:
@@ -292,6 +352,18 @@ def fit_num_ctx(*parts: str, cap: int | None = None, floor: int = 512) -> int:
     estimate = chars + max(512, chars // 2)
     rounded = ((max(estimate, 1) + 511) // 512) * 512
     return max(floor, min(cap, rounded))
+
+
+def answer_limit(chars: int, *, proofread: bool = False) -> int:
+    """How many tokens the reply may use.
+
+    A rewrite can run a little longer than the source. It must not keep
+    writing until the whole context window is full.
+    """
+    room = max(256, context_limit() // 2)
+    ratio = 1.15 if proofread else 1.45
+    estimate = max(512, int((max(chars, 1) / 2) * ratio) + 64)
+    return min(room, estimate)
 
 
 _http_guard = threading.Lock()
@@ -412,6 +484,22 @@ def _event_from_line(line: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _text_from_content(value: object) -> str:
+    """Plain text, including the part list a vision model may return."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("text"), str):
+            if item.get("type") in (None, "text"):
+                parts.append(item["text"])
+    return "".join(parts)
+
+
 def _event_piece(data: dict, service: str, backend: str) -> tuple[str, bool]:
     if data.get("_done"):
         return "", True
@@ -419,21 +507,21 @@ def _event_piece(data: dict, service: str, backend: str) -> tuple[str, bool]:
     if error:
         message = error.get("message") if isinstance(error, dict) else error
         raise LLMError(f"{service} отклонила запрос: {message}", status_code=502)
-    if backend == "llama":
+    if backend in _OPENAI_BACKENDS:
         choices = data.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             return "", False
         choice = choices[0]
         delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
         message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-        text = delta.get("content") if delta.get("content") is not None else message.get("content")
-        return (text if isinstance(text, str) else ""), bool(choice.get("finish_reason"))
+        raw = delta.get("content") if delta.get("content") is not None else message.get("content")
+        return _text_from_content(raw), bool(choice.get("finish_reason"))
     message = data.get("message") if isinstance(data.get("message"), dict) else {}
     text = message.get("content") or data.get("response") or ""
     return (text if isinstance(text, str) else ""), bool(data.get("done"))
 
 
-def _post_stream(url: str, payload: dict, settings: LLMSettings) -> dict:
+def _post_stream(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
     service = _service_name(settings.backend)
     headers = {"Content-Type": "application/json"}
     if settings.api_key:
@@ -453,6 +541,7 @@ def _post_stream(url: str, payload: dict, settings: LLMSettings) -> dict:
     threading.Thread(target=_expire, daemon=True).start()
     parts: list[str] = []
     reuse = True
+    last_emit = 0.0
     try:
         _raise_if_cancelled()
         with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -480,6 +569,9 @@ def _post_stream(url: str, payload: dict, settings: LLMSettings) -> dict:
                 piece, done = _event_piece(data, service, settings.backend)
                 if piece:
                     parts.append(piece)
+                if on_delta is not None and parts and (done or time.monotonic() - last_emit >= 0.12):
+                    last_emit = time.monotonic()
+                    on_delta("".join(parts))
                 if done:
                     break
     except LLMError:
@@ -513,7 +605,7 @@ _LOAD_TRIES = 16
 _LOAD_PAUSE = 3.0
 
 
-def _post_ollama(url: str, payload: dict, settings: LLMSettings) -> dict:
+def _post_ollama(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
     body = dict(payload)
     body["stream"] = True
     keep_alive = os.getenv("LLM_KEEP_ALIVE", "30m").strip()
@@ -522,7 +614,7 @@ def _post_ollama(url: str, payload: dict, settings: LLMSettings) -> dict:
     last: LLMError | None = None
     for attempt in range(_LOAD_TRIES):
         try:
-            return _post_stream(url, body, settings)
+            return _post_stream(url, body, settings, on_delta)
         except LLMError as exc:
             last = exc
             if exc.status_code != 503 or not exc.retryable or attempt == _LOAD_TRIES - 1:
@@ -535,26 +627,27 @@ def _post_ollama(url: str, payload: dict, settings: LLMSettings) -> dict:
     raise LLMError("Ollama не ответила.", status_code=503)
 
 
-def _post_llama(url: str, payload: dict, settings: LLMSettings) -> dict:
+def _post_llama(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
     body = dict(payload)
     body["stream"] = True
     body.pop("keep_alive", None)
     body.pop("think", None)
     body.pop("options", None)
-    return _post_stream(url, body, settings)
+    return _post_stream(url, body, settings, on_delta)
 
 
 def _models_from_payload(payload: dict, backend: str) -> list[dict[str, str | int]]:
     found: dict[str, int] = {}
-    items = payload.get("data") if backend == "llama" else payload.get("models")
+    openai = backend in _OPENAI_BACKENDS
+    items = payload.get("data") if openai else payload.get("models")
     for item in items or []:
         if not isinstance(item, dict):
             continue
-        name = item.get("id") if backend == "llama" else (item.get("name") or item.get("model"))
+        name = item.get("id") if openai else (item.get("name") or item.get("model"))
         if not isinstance(name, str) or not name.strip():
             continue
         size = item.get("size") or 0
-        if backend == "llama":
+        if openai:
             meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
             size = meta.get("size") or size
         found[name.strip()] = int(size) if isinstance(size, int) else 0
@@ -573,9 +666,10 @@ def list_installed_models() -> list[dict[str, str | int]]:
     ):
         return _models_cache[2]
     service = _service_name(settings.backend)
+    openai = settings.backend in _OPENAI_BACKENDS
     url = (
         _llama_models_url(settings.base_url)
-        if settings.backend == "llama"
+        if openai
         else f"{_api_root(settings.base_url)}/api/tags"
     )
     headers = {}
@@ -593,10 +687,75 @@ def list_installed_models() -> list[dict[str, str | int]]:
     if not isinstance(payload, dict):
         payload = {}
     models = _models_from_payload(payload, settings.backend)
-    if settings.backend == "llama" and not models:
+    live = _context_from_payload(payload, settings.backend)
+    global _live_context_tokens
+    if live:
+        _live_context_tokens = live
+    if openai and not models:
         models = [{"name": settings.model, "size": 0}]
     _models_cache = (now, cache_key, models)
     return models
+
+
+def running_model(requested: str | None, *, proofread: bool = False) -> str:
+    """Name vLLM will accept.
+
+    The compose file may still mention another model. When the server has
+    loaded one model, or a single Qwen-VL, that is the one to call.
+    """
+    settings = LLMSettings.from_env()
+    chosen = (requested or "").strip()
+    if not chosen:
+        chosen = settings.proofread_model if proofread else settings.rewrite_model
+    if settings.backend != "vlm":
+        return chosen
+    try:
+        names = [str(item["name"]) for item in list_installed_models()]
+    except LLMError:
+        return chosen
+    if not names or chosen in names:
+        return chosen
+    if len(names) == 1:
+        return names[0]
+    qwen = [name for name in names if "qwen" in name.lower() and "vl" in name.lower()]
+    if len(qwen) == 1:
+        return qwen[0]
+    return chosen
+
+
+def model_report() -> dict[str, str]:
+    """Compare the configured model name with the one the server lists."""
+    settings = LLMSettings.from_env()
+    configured = settings.rewrite_model
+    try:
+        names = [str(item["name"]) for item in list_installed_models()]
+    except LLMError as exc:
+        return {"configured": configured, "running": "", "ok": "no", "detail": exc.message}
+    running = running_model(configured)
+    if configured in names:
+        return {
+            "configured": configured,
+            "running": configured,
+            "ok": "yes",
+            "detail": f"Имя совпадает: {configured}.",
+        }
+    if running and running != configured:
+        return {
+            "configured": configured,
+            "running": running,
+            "ok": "no",
+            "detail": (
+                f"В настройках «{configured}», сервер отдаёт «{running}». "
+                f"Запросы идут в «{running}»."
+            ),
+        }
+    listed = ", ".join(names) if names else "пусто"
+    return {
+        "configured": configured,
+        "running": running,
+        "ok": "no",
+        "detail": f"В настройках «{configured}». Сервер: {listed}.",
+    }
 
 
 def _complete(
@@ -610,6 +769,7 @@ def _complete(
     num_ctx: int | None = None,
     seed: int | None = None,
     clean: bool = True,
+    on_delta=None,
 ) -> str:
     _raise_if_cancelled()
     settings = LLMSettings.from_env()
@@ -623,6 +783,15 @@ def _complete(
     options["num_ctx"] = num_ctx if num_ctx else fit_num_ctx(system_prompt, user_prompt)
     if seed is not None:
         options["seed"] = seed
+    options["num_predict"] = answer_limit(len(user_prompt), proofread=strict)
+
+    def emit(raw: str) -> None:
+        if on_delta is None:
+            return
+        shown = _clean_output(raw) if clean else (raw or "").strip()
+        if shown:
+            on_delta(shown)
+
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
@@ -631,21 +800,34 @@ def _complete(
         prompt = user_prompt if not system_prompt.strip() else f"{system_prompt}\n\n{user_prompt}"
         messages = [{"role": "user", "content": prompt}]
 
-    if settings.backend == "llama":
-        llama_body: dict = {
+    if settings.backend in _OPENAI_BACKENDS:
+        chat_body: dict = {
             "model": model_name,
             "messages": messages,
             "temperature": options["temperature"],
-            "repeat_penalty": options["repeat_penalty"],
             "stream": False,
         }
+        # llama.cpp calls this repeat_penalty; vLLM calls it repetition_penalty.
+        penalty_key = "repeat_penalty" if settings.backend == "llama" else "repetition_penalty"
+        chat_body[penalty_key] = options["repeat_penalty"]
         if "top_p" in options:
-            llama_body["top_p"] = options["top_p"]
+            chat_body["top_p"] = options["top_p"]
         if "top_k" in options:
-            llama_body["top_k"] = options["top_k"]
+            chat_body["top_k"] = options["top_k"]
         if "seed" in options:
-            llama_body["seed"] = options["seed"]
-        data = _post_llama(_llama_chat_url(settings.base_url), llama_body, settings)
+            chat_body["seed"] = options["seed"]
+        chat_body["max_tokens"] = options["num_predict"]
+        # Qwen3 spends the reply in a thinking channel. The rewriter only
+        # keeps the visible text, so thinking has to stay off.
+        if settings.backend == "vlm" and "qwen" in model_name.lower():
+            chat_body["chat_template_kwargs"] = {"enable_thinking": False}
+        try:
+            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings, emit)
+        except LLMError as exc:
+            if "chat_template_kwargs" not in chat_body or "enable_thinking" not in exc.message.lower():
+                raise
+            chat_body.pop("chat_template_kwargs", None)
+            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings, emit)
         raw = (data.get("message") or {}).get("content") or ""
     elif use_generate:
         prompt = messages[0]["content"]
@@ -659,6 +841,7 @@ def _complete(
                 "options": options,
             },
             settings,
+            emit,
         )
         raw = data.get("response") or ""
     else:
@@ -672,13 +855,15 @@ def _complete(
                 "options": options,
             },
             settings,
+            emit,
         )
         raw = (data.get("message") or {}).get("content") or ""
 
     result = _clean_output(raw) if clean else (raw or "").strip()
     if not result:
-        where = "загружена в llama.cpp" if settings.backend == "llama" else "установлена в Ollama"
-        raise LLMError(f"Модель вернула пустой ответ. Проверьте, что нужная модель {where}.")
+        raise LLMError(
+            f"Модель вернула пустой ответ. Проверьте, что нужная модель {_model_place(settings.backend)}."
+        )
     return result
 
 
@@ -745,18 +930,32 @@ def rewrite_text(
     terms: list[str] | None = None,
     model: str | None = None,
     on_progress=None,
+    note: str = "",
+    revision: str = "",
 ) -> str:
-    shielded, tables = protect_tables(text)
+    instruction = (note or "").strip()
+    revising = bool(instruction and (revision or "").strip())
+    target = revision if revising else text
+    shielded, tables = protect_tables(target)
     protected, relevant = protect_terms(shielded, terms or [])
     settings = LLMSettings.from_env()
-    system = _with_terms(SYSTEM_PROMPT, relevant)
-    chosen = model or settings.rewrite_model
-    chunks = split_chunks(protected, limit=REWRITE_CHUNK_LIMIT)
+    if revising:
+        base_system = EDIT_PROMPT
+    elif instruction:
+        base_system = SYSTEM_PROMPT + NOTE_OVERRIDE
+    else:
+        base_system = SYSTEM_PROMPT
+    system = _with_terms(base_system, relevant)
+    chosen = running_model(model or settings.rewrite_model)
+    window = request_context()
+    chunks = split_chunks(protected, limit=chunk_limit_for(window))
     total = len(chunks)
     if on_progress:
         on_progress(0, total)
     pieces: list[str] = []
     previous = ""
+    anchor_source = text if revising else ""
+    room = anchor_budget(window)
     for index, chunk in enumerate(chunks, start=1):
         _raise_if_cancelled()
         core = chunk.strip()
@@ -768,19 +967,68 @@ def rewrite_text(
         leading = chunk[: len(chunk) - len(chunk.lstrip())]
         trailing = chunk[len(chunk.rstrip()) :]
         context = context_tail(previous)
-        facts = extract_facts(core)
+        fact_limit = 30 if len(core) <= REWRITE_CHUNK_LIMIT else min(80, len(core) // 400)
+        facts = extract_facts(core, limit=fact_limit)
+        anchor = anchor_source if anchor_source and len(anchor_source) + len(core) <= room else ""
+        chunk_note = instruction
+        if instruction and total > 1:
+            chunk_note = (
+                f"{instruction}\n"
+                f"Сейчас фрагмент {index} из {total}. "
+                "Если указание про другую часть, верни этот фрагмент дословно, без переписывания."
+            )
+
         raw = _complete(
             system,
-            build_user_prompt(core, style, context=context, facts=facts),
+            build_user_prompt(
+                core,
+                style,
+                context=context,
+                facts=facts,
+                note=chunk_note,
+                anchor=anchor,
+            ),
             model=chosen,
         )
         piece = _drop_echoed_context(strip_prompt_leak(restore_terms(raw, relevant), relevant), context)
-        missing = _missing_facts(core, piece)
+        if instruction and _same_text(piece, core):
+            _raise_if_cancelled()
+            nudged = _complete(
+                system,
+                build_user_prompt(
+                    core,
+                    style,
+                    context=context,
+                    facts=facts,
+                    note=(
+                        f"{chunk_note}\n"
+                        "Прошлая попытка вернула текст без изменений. "
+                        "Внеси правку, которую просит указание."
+                    ),
+                    anchor=anchor,
+                ),
+                model=chosen,
+            )
+            edited = _drop_echoed_context(
+                strip_prompt_leak(restore_terms(nudged, relevant), relevant),
+                context,
+            )
+            if not _same_text(edited, core):
+                piece = edited
+        missing = [] if instruction else _missing_facts(core, piece)
         if missing:
             _raise_if_cancelled()
             retried = _complete(
                 system,
-                build_user_prompt(core, style, context=context, facts=facts, dropped=missing),
+                build_user_prompt(
+                    core,
+                    style,
+                    context=context,
+                    facts=facts,
+                    dropped=missing,
+                    note=instruction,
+                    anchor=anchor,
+                ),
                 model=chosen,
             )
             second = _drop_echoed_context(
@@ -815,7 +1063,8 @@ def _finalize_correction(
     result = UNCERTAIN_LINE_RE.sub("", result).strip()
     result = BRACE_UNCERTAIN_RE.sub(r"\1", result)
     if not result:
-        raise LLMError("Модель вернула пустой ответ. Проверьте, что нужная модель установлена в Ollama.")
+        where = _model_place(LLMSettings.from_env().backend)
+        raise LLMError(f"Модель вернула пустой ответ. Проверьте, что нужная модель {where}.")
     guarded = constrain_proofread(source, result, allow_inflection=grammar)
     kept: list[str] = []
     if not grammar:
@@ -844,6 +1093,7 @@ def _correct_chunk(
     grammar: bool,
     model: str,
     context: str = "",
+    note: str = "",
 ) -> CorrectionResult:
     _raise_if_cancelled()
     if not chunk.strip():
@@ -851,7 +1101,8 @@ def _correct_chunk(
     core = chunk.strip()
     leading = chunk[: len(chunk) - len(chunk.lstrip())]
     trailing = chunk[len(chunk.rstrip()) :]
-    user = build_proofread_prompt(core, context=context)
+    user = build_proofread_prompt(core, context=context, note=note, grammar=grammar)
+
     raw = _complete(
         system,
         user,
@@ -899,34 +1150,31 @@ def proofread_text(
     grammar: bool = False,
     model: str | None = None,
     on_progress=None,
+    note: str = "",
 ) -> CorrectionResult:
     shielded, tables = protect_tables(text)
     protected, relevant = protect_terms(shielded, terms or [])
     settings = LLMSettings.from_env()
-    chosen = model or settings.proofread_model
+    chosen = running_model(model or settings.proofread_model, proofread=True)
     system = _with_terms(GRAMMAR_PROMPT if grammar else PROOFREAD_PROMPT, relevant)
     pieces: list[str] = []
     uncertain: list[str] = []
     seen: set[str] = set()
-    chunks = split_chunks(protected)
+    window = request_context()
+    chunks = split_chunks(protected, limit=chunk_limit_for(window, proofread=True))
     total = len(chunks)
     if on_progress:
         on_progress(0, total)
     previous = ""
+    instruction = (note or "").strip()
     for index, chunk in enumerate(chunks, start=1):
-        core = chunk.strip()
-        if not grammar and core and not should_proofread_chunk(core):
-            pieces.append(chunk)
-            previous += core
-            if on_progress:
-                on_progress(index, total, restore_tables("".join(pieces), tables))
-            continue
         corrected = _correct_chunk(
             chunk,
             system,
             grammar=grammar,
             model=chosen,
             context=context_tail(previous),
+            note=instruction,
         )
         pieces.append(corrected.text)
         previous += corrected.text

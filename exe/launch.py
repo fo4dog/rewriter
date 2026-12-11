@@ -91,7 +91,9 @@ def main() -> None:
     port = apply_connection(config)
     url = f"http://127.0.0.1:{port}"
     _say(f"Сайт: {url}")
-    _say(f"Ollama: {os.environ.get('LLM_BASE_URL', '')}")
+    labels = {"ollama": "Ollama", "llama": "llama.cpp", "vlm": "VLM"}
+    label = labels.get(os.environ.get("LLM_BACKEND", "ollama"), "Модель")
+    _say(f"{label}: {os.environ.get('LLM_BASE_URL', '')}")
     _say(f"Подключение: {config}")
     _say("Закройте это окно, чтобы остановить сайт.")
 

@@ -629,9 +629,17 @@ const resultTitle = document.querySelector("#result-title");
 const resultLegend = document.querySelector("#result-legend");
 const errorBox = document.querySelector("#form-error");
 const submitBtn = document.querySelector("#rewrite-btn");
+const noteSubmit = document.querySelector("#note-submit");
 const copyBtn = document.querySelector("#copy-btn");
 const charCount = document.querySelector("#char-count");
 const styleBlock = document.querySelector("#style-block");
+const noteBlock = document.querySelector("#note-block");
+const noteInput = document.querySelector("#note");
+const noteHistoryBtn = document.querySelector("#note-history-btn");
+const noteHistory = document.querySelector("#note-history");
+const noteHistoryList = document.querySelector("#note-history-list");
+const noteHistoryEmpty = document.querySelector("#note-history-empty");
+const resultStatus = document.querySelector("#result-status");
 const modeInput = document.querySelector("#mode-input");
 const modeButtons = document.querySelectorAll(".mode-btn");
 const modelSelect = document.querySelector("#model-select");
@@ -674,8 +682,10 @@ const MODEL_KEY = "rewriter-model";
 const MODEL_ACCESS_KEY = "rewriter-model-access";
 const SOURCE_KEY = "rewriter-source";
 const RESULT_KEY = "rewriter-result";
+const NOTES_KEY = "rewriter-notes";
 const RESULT_KINDS = new Set(["change", "spelling", "punctuation", "grammar", "uncertain"]);
 let requestController = null;
+let streamBaseline = "";
 let timerId = null;
 let timerStarted = 0;
 
@@ -697,6 +707,22 @@ function writeStorage(storage, key, value) {
 
 function modelAccessKey() {
   return readStorage(window.sessionStorage, MODEL_ACCESS_KEY);
+}
+
+const BROWSER_KEY = "rewriter-browser";
+
+function browserId() {
+  const saved = readStorage(window.localStorage, BROWSER_KEY);
+  if (saved && /^b[a-z0-9]{8,32}$/.test(saved)) return saved;
+  const created = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.slice(0, 33);
+  writeStorage(window.localStorage, BROWSER_KEY, created);
+  return created;
+}
+
+function clientHeaders(headers) {
+  const id = browserId();
+  if (id) headers["X-Browser"] = id;
+  return headers;
 }
 
 function newRequestId() {
@@ -832,12 +858,18 @@ function selectedModel() {
   return modelSelect.value || "";
 }
 
+function setSubmitLabel(text) {
+  if (submitBtn) submitBtn.textContent = text;
+  if (noteSubmit) noteSubmit.textContent = text;
+}
+
 function setBusy(busy) {
   form.classList.toggle("is-busy", busy);
   source.contentEditable = busy ? "false" : "true";
   source.classList.toggle("is-locked", busy);
   source.setAttribute("aria-disabled", busy ? "true" : "false");
   submitBtn.disabled = busy;
+  if (noteSubmit) noteSubmit.disabled = busy;
   stopBtn.hidden = !busy;
   modelSelect.disabled = busy || !modelField.classList.contains("is-open") || modelSelect.options.length === 0;
   if (modelUnlock) modelUnlock.disabled = busy;
@@ -852,9 +884,11 @@ function setBusy(busy) {
   modeButtons.forEach((button) => {
     button.disabled = busy;
   });
+  const stylesActive = currentMode() === "rewrite";
   form.querySelectorAll('input[name="style"]').forEach((input) => {
-    input.disabled = busy;
+    input.disabled = busy || !stylesActive;
   });
+  if (noteInput) noteInput.disabled = busy;
   form.querySelectorAll(".style-card").forEach((card) => {
     card.classList.toggle("is-disabled", busy);
   });
@@ -896,7 +930,7 @@ async function loadModels() {
       empty.value = "";
       empty.textContent = "Нет доступных моделей";
       modelSelect.append(empty);
-      modelHint.textContent = payload.warning || "Ollama не вернула ни одной модели.";
+      modelHint.textContent = payload.warning || "Сервер не вернул ни одной модели.";
       return;
     }
     showModelField(true);
@@ -984,15 +1018,19 @@ function renderDocument(mode, sourceValue, output) {
 
 function showPartial(text) {
   if (!text || !result) return;
+  clearResultPending();
   holdScroll(() => {
     result.dataset.text = text;
+    const original = streamBaseline || sourceText();
     const rendered = text.includes("§§TABLE")
-      ? renderDocument(currentMode(), sourceText(), text)
+      ? renderDocument(currentMode(), original, text)
       : null;
     result.innerHTML = rendered
       ? rendered.html
       : window.RewriterHighlight
-        ? window.RewriterHighlight.renderSegments([{ text, kind: null }])
+        ? window.RewriterHighlight.renderSegments(
+            highlightSegments(currentMode(), original, text),
+          )
         : escapeHtml(text);
     copyBtn.hidden = false;
   });
@@ -1053,7 +1091,7 @@ function hideProgress() {
 }
 
 async function postStream(url, body, signal, onProgress) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = clientHeaders({ "Content-Type": "application/json" });
   const accessKey = modelAccessKey();
   if (accessKey) headers["X-Model-Key"] = accessKey;
   const response = await fetch(url, {
@@ -1174,6 +1212,7 @@ function saveResult(text, mode, segments) {
     RESULT_KEY,
     JSON.stringify({
       text,
+      source: sourceText().trim(),
       mode: MODE[mode] ? mode : currentMode(),
       segments: cleanSegments(segments),
       elapsed: elapsed && !elapsed.hidden ? elapsed.textContent : "",
@@ -1189,6 +1228,7 @@ function readSavedResult() {
     if (!data || typeof data.text !== "string" || !data.text.trim()) return null;
     return {
       text: data.text,
+      source: typeof data.source === "string" ? data.source : "",
       mode: MODE[data.mode] ? data.mode : "rewrite",
       segments: cleanSegments(data.segments),
       elapsed: typeof data.elapsed === "string" ? data.elapsed : "",
@@ -1205,10 +1245,114 @@ function rememberElapsed() {
   writeStorage(window.sessionStorage, RESULT_KEY, JSON.stringify(saved));
 }
 
+function readNoteBook() {
+  try {
+    const data = JSON.parse(readStorage(window.sessionStorage, NOTES_KEY) || "{}");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function notesFor(source) {
+  const list = readNoteBook()[source];
+  if (!Array.isArray(list)) return [];
+  return list.filter((item) => item && typeof item.note === "string" && item.note.trim());
+}
+
+function rememberNote(source, note, mode) {
+  const key = (source || "").trim();
+  const text = (note || "").trim();
+  if (!key || !text) return;
+  const book = readNoteBook();
+  const list = notesFor(key);
+  list.push({ note: text, mode: MODE[mode] ? mode : "rewrite", at: Date.now() });
+  book[key] = list.slice(-40);
+  const keys = Object.keys(book);
+  if (keys.length > 30) {
+    keys
+      .sort((left, right) => {
+        const last = (items) => {
+          const tail = Array.isArray(items) ? items[items.length - 1] : null;
+          return tail && typeof tail.at === "number" ? tail.at : 0;
+        };
+        return last(book[left]) - last(book[right]);
+      })
+      .slice(0, keys.length - 30)
+      .forEach((old) => {
+        delete book[old];
+      });
+  }
+  writeStorage(window.sessionStorage, NOTES_KEY, JSON.stringify(book));
+}
+
+function noteModeLabel(mode) {
+  if (mode === "proofread") return "Орфография";
+  if (mode === "grammar") return "Падежи";
+  return "Переписать";
+}
+
+function renderNoteHistory() {
+  if (!noteHistoryBtn || !noteHistoryList || !noteHistoryEmpty) return;
+  const items = notesFor(sourceText().trim());
+  noteHistoryBtn.textContent = items.length ? `История · ${items.length}` : "История";
+  noteHistoryList.replaceChildren();
+  noteHistoryEmpty.hidden = items.length > 0;
+  items
+    .slice()
+    .reverse()
+    .forEach((item) => {
+      const row = document.createElement("li");
+      row.className = "note-history__item";
+      const meta = document.createElement("p");
+      meta.className = "note-history__meta";
+      const when = new Date(item.at);
+      const clock = Number.isNaN(when.getTime())
+        ? ""
+        : when.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      meta.textContent = clock ? `${noteModeLabel(item.mode)} · ${clock}` : noteModeLabel(item.mode);
+      const body = document.createElement("p");
+      body.className = "note-history__text";
+      body.textContent = item.note;
+      row.append(meta, body);
+      noteHistoryList.append(row);
+    });
+}
+
+function markResultPending(message) {
+  result.classList.add("is-pending");
+  if (!resultStatus) return;
+  resultStatus.hidden = false;
+  resultStatus.textContent = message;
+}
+
+function clearResultPending() {
+  result.classList.remove("is-pending");
+  if (!resultStatus) return;
+  resultStatus.hidden = true;
+  resultStatus.textContent = "";
+}
+
+function carryResultToSource(nextText) {
+  setSourceText(nextText);
+  updateCount();
+  writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+  const carried = sourceText().trim();
+  result.dataset.source = carried;
+  const saved = readSavedResult();
+  if (saved) {
+    saved.source = carried;
+    writeStorage(window.sessionStorage, RESULT_KEY, JSON.stringify(saved));
+  }
+  renderNoteHistory();
+}
+
 function setOutput(text, placeholder, mode, segments, options) {
+  clearResultPending();
   const keepSaved = Boolean(options && options.keepSaved);
   if (!text) {
     result.dataset.text = "";
+    if (!keepSaved) result.dataset.source = "";
     updateWordDownload();
     result.innerHTML = `<p class="placeholder">${placeholder}</p>`;
     copyBtn.hidden = true;
@@ -1219,7 +1363,8 @@ function setOutput(text, placeholder, mode, segments, options) {
     }
     return;
   }
-  const original = sourceText().trim();
+  const sourceNow = sourceText().trim();
+  const original = options && typeof options.baseline === "string" ? options.baseline : sourceNow;
   const mixed = text.includes("§§TABLE") || original.includes("§§TABLE");
   const rendered = mixed ? renderDocument(mode || currentMode(), original, text) : null;
   const resolved = rendered
@@ -1228,6 +1373,7 @@ function setOutput(text, placeholder, mode, segments, options) {
       ? segments
       : highlightSegments(mode || currentMode(), original, text);
   result.dataset.text = text;
+  result.dataset.source = sourceNow;
   updateWordDownload();
   result.innerHTML = rendered
     ? rendered.html
@@ -1278,7 +1424,6 @@ function applyMode(mode) {
 
 function applyModeNow(mode) {
   const next = MODE[mode] ? mode : "rewrite";
-  const sameMode = modeInput.value === next;
   modeInput.value = next;
   modeButtons.forEach((button) => {
     button.classList.toggle("is-active", button.dataset.mode === next);
@@ -1287,15 +1432,18 @@ function applyModeNow(mode) {
   const stylesActive = next === "rewrite";
   styleBlock.hidden = false;
   styleBlock.classList.toggle("is-inactive", !stylesActive);
-  const styleGroup = styleBlock.querySelector(".styles");
-  if (styleGroup) styleGroup.setAttribute("aria-disabled", stylesActive ? "false" : "true");
   styleBlock.querySelectorAll('input[name="style"]').forEach((input) => {
     input.disabled = !stylesActive;
   });
-  if (!submitBtn.disabled) submitBtn.textContent = copy.button;
+  if (noteBlock) noteBlock.hidden = false;
+  if (noteInput) {
+    noteInput.disabled = false;
+    noteInput.setAttribute("aria-disabled", "false");
+  }
+  if (!submitBtn.disabled) setSubmitLabel(copy.button);
   resultTitle.textContent = copy.title;
-  resultLegend.innerHTML = copy.legend;
-  if (!sameMode || !result.dataset.text) {
+  if (!result.dataset.text) {
+    resultLegend.innerHTML = copy.legend;
     setOutput("", copy.placeholder, next);
   }
   setError("");
@@ -1333,40 +1481,68 @@ form.addEventListener("submit", async (event) => {
   }
 
   const previousText = result.dataset.text || "";
+  const previousSource = result.dataset.source || "";
+  const sameSource = previousSource === text;
+  const note = noteInput ? noteInput.value.trim() : "";
+  const revising = mode === "rewrite" && Boolean(note) && Boolean(previousText) && sameSource;
   const previousHtml = result.innerHTML;
   const previousCopyHidden = copyBtn.hidden;
   const controller = new AbortController();
   const requestId = newRequestId();
   requestController = controller;
   form.dataset.requestId = requestId;
-  submitBtn.textContent = copy.pending;
+  setSubmitLabel(copy.pending);
+  streamBaseline = revising ? previousText : text;
   holdScroll(() => {
     setBusy(true);
-    setOutput("", copy.working, mode, null, { keepSaved: true });
+    resultLegend.innerHTML = copy.legend;
+    if (previousText) {
+      markResultPending(
+        revising
+          ? "Переписывается этот текст"
+          : "Этот результат на экране, пока готовится новый. Сейчас обрабатывается исходный текст.",
+      );
+    } else {
+      setOutput("", copy.working, mode, null, { keepSaved: true });
+    }
     startTimer();
   });
 
   const body = { text, request_id: requestId };
   if (modelField.classList.contains("is-open") && selectedModel()) body.model = selectedModel();
   try {
+    const rewriteBody = { ...body, style: selectedStyle() };
+    if (note) rewriteBody.note = note;
+    if (note && previousText && sameSource) rewriteBody.revision = previousText;
     const payload =
       mode === "rewrite"
-        ? await postStream("/api/rewrite", { ...body, style: selectedStyle() }, controller.signal, showProgress)
+        ? await postStream("/api/rewrite", rewriteBody, controller.signal, showProgress)
         : await postStream(
             "/api/proofread",
-            { ...body, grammar: mode === "grammar" },
+            { ...body, grammar: mode === "grammar", ...(note ? { note } : {}) },
             controller.signal,
             showProgress,
           );
     holdScroll(() => {
-      setOutput(payload.result, copy.placeholder, mode, payload.segments);
+      const baseline = streamBaseline || text;
+      streamBaseline = "";
+      setOutput(payload.result, copy.placeholder, mode, payload.segments, { baseline });
+      carryResultToSource(payload.result);
+      if (note && noteInput) {
+        rememberNote(sourceText(), note, mode);
+        noteInput.value = "";
+        renderNoteHistory();
+      }
       if (mode === "rewrite" && Number.isInteger(payload.rewrites)) renderRewriteCount(payload.rewrites);
     });
   } catch (error) {
     const stopped = error.name === "AbortError" || error.message === "Запрос остановлен.";
     holdScroll(() => {
+      clearResultPending();
+      streamBaseline = "";
       if (previousText) {
         result.dataset.text = previousText;
+        result.dataset.source = previousSource;
         result.innerHTML = previousHtml;
         copyBtn.hidden = previousCopyHidden;
         const saved = readSavedResult();
@@ -1383,9 +1559,10 @@ form.addEventListener("submit", async (event) => {
       stopTimer(true);
       rememberElapsed();
       hideQueue();
+      streamBaseline = "";
       setBusy(false);
       hideProgress();
-      submitBtn.textContent = MODE[currentMode()].button;
+      setSubmitLabel(MODE[currentMode()].button);
     });
   }
 });
@@ -1571,6 +1748,7 @@ if (simpleCard) {
     setSourceText(BORODINO);
     updateCount();
     writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+    renderNoteHistory();
   });
 }
 form.querySelectorAll('input[name="style"]').forEach((input) => {
@@ -1793,11 +1971,13 @@ if (wordDownload) {
 }
 
 loadStats();
+fetch("/api/visit", { method: "POST", headers: clientHeaders({}), keepalive: true }).catch(() => {});
 
 source.addEventListener("input", () => {
   normalizeSource(true);
   updateCount();
   writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+  renderNoteHistory();
 });
 const savedSource = readStorage(window.sessionStorage, SOURCE_KEY);
 setSourceText(savedSource);
@@ -1811,6 +1991,7 @@ if (savedResult && sourceText().trim()) {
     savedResult.mode,
     savedResult.segments,
   );
+  if (savedResult.source) result.dataset.source = savedResult.source;
   if (savedResult.elapsed) {
     elapsed.hidden = false;
     elapsed.textContent = savedResult.elapsed;
@@ -1821,3 +2002,71 @@ if (savedResult && sourceText().trim()) {
   applyMode("rewrite");
 }
 if (modelAccessKey()) loadModels();
+renderNoteHistory();
+if (noteHistoryBtn && noteHistory) {
+  noteHistoryBtn.addEventListener("click", () => {
+    const open = noteHistory.hidden;
+    noteHistory.hidden = !open;
+    noteHistoryBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) renderNoteHistory();
+  });
+}
+
+const PANE_SIZE_KEY = "rewriter-pane-size";
+const comparePanes = document.querySelector(".compare");
+
+function readPaneSize() {
+  const raw = readStorage(window.sessionStorage, PANE_SIZE_KEY);
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw);
+    if (!data || typeof data.width !== "number" || typeof data.height !== "number") return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function applyPaneSize(width, height) {
+  if (!comparePanes || !source || !result) return;
+  const paneWidth = Math.round(Math.max(220, Math.min(width, 1600)));
+  const paneHeight = Math.round(Math.max(160, Math.min(height, 1400)));
+  comparePanes.classList.add("is-sized");
+  comparePanes.style.gridTemplateColumns = `${paneWidth}px ${paneWidth}px`;
+  source.style.height = `${paneHeight}px`;
+  result.style.height = `${paneHeight}px`;
+  writeStorage(
+    window.sessionStorage,
+    PANE_SIZE_KEY,
+    JSON.stringify({ width: paneWidth, height: paneHeight }),
+  );
+}
+
+document.querySelectorAll(".pane-resize").forEach((handle) => {
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const outer = handle.dataset.edge === "outer";
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startWidth = source.closest(".editor").getBoundingClientRect().width;
+    const startHeight = source.getBoundingClientRect().height;
+    const move = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      applyPaneSize(startWidth + (outer ? dx / 2 : dx), startHeight + dy);
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+    };
+    handle.setPointerCapture(event.pointerId);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  });
+});
+
+const savedPaneSize = readPaneSize();
+if (savedPaneSize) applyPaneSize(savedPaneSize.width, savedPaneSize.height);

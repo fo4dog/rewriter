@@ -5,7 +5,9 @@ from pathlib import Path
 
 DEFAULT_ADDRESS = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "t-tech/T-lite-it-2.1:q4_K_M"
-DEFAULT_TEXT = """# Адрес Ollama. Сменили сервер — поправьте address и запустите Rewriter.exe снова.
+DEFAULT_TEXT = """# Адрес модели. Сменили сервер — поправьте address и запустите Rewriter.exe снова.
+# backend: ollama (порт 11434), llama (обычно 8080) или vlm (vLLM, обычно 8000).
+# backend=ollama
 address=http://127.0.0.1:11434
 model=t-tech/T-lite-it-2.1:q4_K_M
 port=8181
@@ -35,7 +37,10 @@ def apply_connection(path: Path) -> int:
     if "://" not in address:
         address = "http://" + address.lstrip("/")
     model = values.get("model") or DEFAULT_MODEL
-    os.environ["LLM_BACKEND"] = "ollama"
+    os.environ["LLM_BACKEND"] = values.get("backend") or "ollama"
+    from app.llm import _backend_from_env
+
+    os.environ["LLM_BACKEND"] = _backend_from_env()
     os.environ["LLM_BASE_URL"] = address
     os.environ["LLM_MODEL"] = model
     os.environ["LLM_REWRITE_MODEL"] = values.get("rewrite") or model

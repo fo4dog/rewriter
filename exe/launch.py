@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -83,13 +84,45 @@ def _open_when_ready(url: str) -> None:
             time.sleep(0.2)
 
 
+def _answers(family: int, host: str, port: int) -> bool:
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.3)
+            return probe.connect_ex((host, port)) == 0
+    except OSError:
+        return False
+
+
+def _port_free(port: int) -> bool:
+    # Docker Desktop listens on IPv6 only, so an IPv4 bind alone would not notice it.
+    if _answers(socket.AF_INET, "127.0.0.1", port) or _answers(socket.AF_INET6, "::1", port):
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def _free_port(port: int) -> int:
+    """Docker may already hold 8181, so take the next free port instead of failing."""
+    for candidate in range(port, min(port + 20, 65536)):
+        if _port_free(candidate):
+            return candidate
+    return port
+
+
 def main() -> None:
     from app.connection import apply_connection
 
     folder = _home()
     config = folder / "ollama.txt"
-    port = apply_connection(config)
+    wanted = apply_connection(config)
+    port = _free_port(wanted)
     url = f"http://127.0.0.1:{port}"
+    if port != wanted:
+        _say(f"Порт {wanted} занят другой программой, сайт запущен на {port}.")
     _say(f"Сайт: {url}")
     labels = {"ollama": "Ollama", "llama": "llama.cpp", "vlm": "VLM"}
     label = labels.get(os.environ.get("LLM_BACKEND", "ollama"), "Модель")

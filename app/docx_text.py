@@ -385,3 +385,111 @@ def _cell_text(cell: ElementTree.Element) -> str:
             nested = _table_rows(child)
             parts.extend(" | ".join(row) for row in nested)
     return "\u2028".join(part for part in parts if part != "" or len(parts) == 1).strip("\u2028")
+
+
+_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_CONTENT_TYPES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Override PartName="/word/document.xml" '
+    'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    '<Override PartName="/word/styles.xml" '
+    'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+    "</Types>"
+)
+_ROOT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" '
+    'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+    'Target="word/document.xml"/>'
+    "</Relationships>"
+)
+_DOCUMENT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" '
+    'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+    'Target="styles.xml"/>'
+    "</Relationships>"
+)
+_STYLES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:styles xmlns:w="{_NS}">'
+    "<w:docDefaults>"
+    '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" '
+    'w:cs="Times New Roman" w:eastAsia="Times New Roman"/>'
+    '<w:sz w:val="28"/><w:szCs w:val="28"/><w:lang w:val="ru-RU"/></w:rPr></w:rPrDefault>'
+    '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="276" w:lineRule="auto"/>'
+    '<w:ind w:firstLine="709"/><w:jc w:val="both"/></w:pPr></w:pPrDefault>'
+    "</w:docDefaults>"
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    "</w:styles>"
+)
+_SECTION = (
+    f'<w:sectPr xmlns:w="{_NS}"><w:pgSz w:w="11906" w:h="16838"/>'
+    '<w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" '
+    'w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>'
+)
+
+
+def _cell_paragraph(text: str) -> ElementTree.Element:
+    paragraph = ElementTree.Element(_W + "p")
+    properties = ElementTree.SubElement(paragraph, _W + "pPr")
+    ElementTree.SubElement(properties, _W + "ind", {_W + "firstLine": "0"})
+    ElementTree.SubElement(properties, _W + "jc", {_W + "val": "left"})
+    run = ElementTree.SubElement(paragraph, _W + "r")
+    node = ElementTree.SubElement(run, _W + "t")
+    node.set(_XML + "space", "preserve")
+    node.text = text
+    return paragraph
+
+
+def _new_table(block: str) -> ElementTree.Element:
+    rows = [line.split("\t") for line in block.split("\n")]
+    width = max((len(row) for row in rows), default=1)
+    table = ElementTree.Element(_W + "tbl")
+    properties = ElementTree.SubElement(table, _W + "tblPr")
+    ElementTree.SubElement(properties, _W + "tblW", {_W + "w": "0", _W + "type": "auto"})
+    borders = ElementTree.SubElement(properties, _W + "tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        ElementTree.SubElement(borders, _W + edge, {_W + "val": "single", _W + "sz": "4", _W + "space": "0", _W + "color": "auto"})
+    grid = ElementTree.SubElement(table, _W + "tblGrid")
+    for _ in range(width):
+        ElementTree.SubElement(grid, _W + "gridCol")
+    for row in rows:
+        line = ElementTree.SubElement(table, _W + "tr")
+        for value in row + [""] * (width - len(row)):
+            cell = ElementTree.SubElement(line, _W + "tc")
+            for part in value.split("\u2028") or [""]:
+                cell.append(_cell_paragraph(part))
+    return table
+
+
+def text_to_docx(text: str) -> bytes:
+    """A new Word file with the text. Paragraphs and §§TABLE blocks keep their order."""
+    if not (text or "").strip():
+        raise ValueError("Нет текста для документа.")
+    root = ElementTree.Element(_W + "document")
+    body = ElementTree.SubElement(root, _W + "body")
+    position = 0
+    for match in _TABLE_RE.finditer(text):
+        for paragraph in _prose_paragraphs(text[position : match.start()]):
+            body.append(_new_paragraph(paragraph, None, None))
+        body.append(_new_table(match.group(1)))
+        body.append(_new_paragraph("", None, None))
+        position = match.end()
+    for paragraph in _prose_paragraphs(text[position:]):
+        body.append(_new_paragraph(paragraph, None, None))
+    body.append(ElementTree.fromstring(_SECTION))
+    document = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        archive.writestr("_rels/.rels", _ROOT_RELS)
+        archive.writestr("word/_rels/document.xml.rels", _DOCUMENT_RELS)
+        archive.writestr("word/styles.xml", _STYLES)
+        archive.writestr("word/document.xml", document)
+    return output.getvalue()

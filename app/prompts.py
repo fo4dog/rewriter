@@ -106,6 +106,7 @@ def build_user_prompt(
     dropped: list[str] | None = None,
     note: str = "",
     anchor: str = "",
+    editing: bool = False,
 ) -> str:
     previous = ""
     if context.strip():
@@ -151,12 +152,13 @@ def build_user_prompt(
     anchor_block = ""
     source_label = "Исходный текст"
     style_block = f"Стиль: {style.name}\nИнструкция по стилю: {style.instruction}\n"
-    if anchor.strip():
+    if anchor.strip() or editing:
         source_label = "Текст, который нужно поправить"
         style_block = (
             f"Стиль «{style.name}» уже применён. Не переписывай текст заново. "
             "Меняй только то, что просит указание.\n"
         )
+    if anchor.strip():
         anchor_block = (
             "Первоначальный текст — только для смысла и фактов. "
             "Формулировки бери из текста ниже, кроме мест, которые указание просит переписать заново:\n"

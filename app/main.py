@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.docx_text import apply_docx_middle, describe_docx
+from app.docx_text import apply_docx_middle, describe_docx, text_to_docx
 from app.feedback import add_idea, delete_idea, load_ideas, set_like
 from app.highlight import highlight_proofread, highlight_rewrite
 from app.llm import (
@@ -363,12 +363,6 @@ def _key_matches(provided: str) -> bool:
 
 def _model_key_ok(request: Request) -> bool:
     return _key_matches(request.headers.get("x-model-key") or "")
-
-
-def _monitor_key_ok(request: Request) -> bool:
-    if _model_key_ok(request):
-        return True
-    return _key_matches(request.query_params.get("key") or "")
 
 
 def _configured_models() -> set[str]:
@@ -823,6 +817,25 @@ async def download_docx(payload: DocxWriteRequest, request: Request) -> Response
     )
 
 
+class DocxNewRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+@app.post("/api/docx/new")
+async def new_docx(payload: DocxNewRequest, request: Request) -> Response:
+    if not _model_key_ok(request):
+        raise HTTPException(status_code=403, detail="Загрузка Word доступна только администратору.")
+    try:
+        data = text_to_docx(payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": 'attachment; filename="rewriter.docx"'},
+    )
+
+
 @app.post("/api/rewrite")
 async def rewrite(payload: RewriteRequest, request: Request) -> StreamingResponse:
     style = get_style(payload.style)
@@ -937,7 +950,7 @@ async def monitor_page(request: Request) -> HTMLResponse:
 
 @app.get("/api/monitor")
 async def monitor_api(request: Request) -> dict[str, object]:
-    if not _monitor_key_ok(request):
+    if not _model_key_ok(request):
         raise HTTPException(status_code=403, detail="Наблюдение доступно только администратору.")
     if monitor.probe_due():
         asyncio.create_task(asyncio.to_thread(_run_probe))

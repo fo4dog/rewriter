@@ -498,7 +498,7 @@ class ProgressTests(unittest.TestCase):
         captured: dict = {}
         original = llm._post_ollama
 
-        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+        def fake_post(url: str, payload: dict, settings: object) -> dict:
             captured.update(payload["options"])
             return {"message": {"content": "готово"}}
 
@@ -537,7 +537,7 @@ class LlamaBackendTests(unittest.TestCase):
         previous = os.environ.get("LLM_BACKEND")
         os.environ["LLM_BACKEND"] = "llama"
 
-        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+        def fake_post(url: str, payload: dict, settings: object) -> dict:
             captured["url"] = url
             captured["payload"] = payload
             captured["backend"] = settings.backend
@@ -618,7 +618,7 @@ class VlmBackendTests(unittest.TestCase):
         previous = os.environ.get("LLM_BACKEND")
         os.environ["LLM_BACKEND"] = "vlm"
 
-        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+        def fake_post(url: str, payload: dict, settings: object) -> dict:
             captured["url"] = url
             captured["payload"] = payload
             captured["backend"] = settings.backend
@@ -652,7 +652,7 @@ class VlmBackendTests(unittest.TestCase):
         previous = os.environ.get("LLM_BACKEND")
         os.environ["LLM_BACKEND"] = "vlm"
 
-        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+        def fake_post(url: str, payload: dict, settings: object) -> dict:
             captured["payload"] = payload
             return {"message": {"content": "готово"}}
 
@@ -679,7 +679,7 @@ class VlmBackendTests(unittest.TestCase):
         previous = os.environ.get("LLM_BACKEND")
         os.environ["LLM_BACKEND"] = "vlm"
 
-        def fake_post(url: str, payload: dict, settings: object, on_delta=None) -> dict:
+        def fake_post(url: str, payload: dict, settings: object) -> dict:
             captured["payload"] = payload
             return {"message": {"content": "готово"}}
 
@@ -866,6 +866,52 @@ class NoteTests(unittest.TestCase):
         self.assertIn("без изменений", prompts[1])
         self.assertEqual(result, "Короткий первый абзац. Второй абзац про склад.")
 
+    def _rewrite_with(self, answers: list[str], text: str, note: str, revision: str = "") -> tuple[str, list[str]]:
+        import app.llm as llm
+        from app.styles import get_style
+
+        prompts: list[str] = []
+        replies = iter(answers)
+        original = llm._complete
+
+        def fake_complete(system: str, user: str, **kwargs) -> str:
+            prompts.append(user)
+            return next(replies)
+
+        llm._complete = fake_complete
+        try:
+            result = llm.rewrite_text(text, get_style("simple"), note=note, revision=revision)
+        finally:
+            llm._complete = original
+        return result, prompts
+
+    def test_comment_restores_a_lost_date(self) -> None:
+        result, prompts = self._rewrite_with(
+            ["Поставка прошла в срок.", "Поставка 12.03.2025 прошла в срок."],
+            "Поставка 12.03.2025 прошла вовремя.",
+            "Сделай официальнее.",
+        )
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("12.03.2025", prompts[1].split("Прошлая попытка потеряла")[1])
+        self.assertIn("12.03.2025", result)
+
+    def test_comment_may_cut_or_change_facts(self) -> None:
+        _, cut = self._rewrite_with(["Поставка прошла."], "Поставка 12.03.2025 прошла.", "Убери дату.")
+        self.assertEqual(len(cut), 1)
+        _, named = self._rewrite_with(
+            ["Поставка 13.03.2025 прошла."],
+            "Поставка 12.03.2025 прошла.",
+            "Замени 12.03.2025 на 13.03.2025.",
+        )
+        self.assertEqual(len(named), 1)
+
+    def test_revision_equal_to_source_is_sent_once(self) -> None:
+        text = "Абзац про поставку на склад."
+        _, prompts = self._rewrite_with(["Абзац про поставку на большой склад."], text, "Добавь слово большой.", revision=text)
+        self.assertEqual(prompts[0].count(text), 1)
+        self.assertNotIn("Первоначальный текст", prompts[0])
+        self.assertIn("уже применён", prompts[0])
+
     def test_finished_block_is_shown_without_the_draft(self) -> None:
         import app.llm as llm
         from app.styles import get_style
@@ -873,9 +919,7 @@ class NoteTests(unittest.TestCase):
         seen: list[str] = []
         original = llm._complete
 
-        def fake_complete(system: str, user: str, on_delta=None, **kwargs) -> str:
-            if on_delta:
-                on_delta("Черновик")
+        def fake_complete(system: str, user: str, **kwargs) -> str:
             return "Готовый абзац."
 
         llm._complete = fake_complete
@@ -1380,7 +1424,7 @@ class FactRepairTests(unittest.TestCase):
         original = llm._post_stream
         original_sleep = llm.time.sleep
 
-        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
+        def fake_stream(url: str, payload: dict, settings) -> dict:
             calls.append(1)
             if len(calls) < 4:
                 raise llm.LLMError(
@@ -1406,7 +1450,7 @@ class FactRepairTests(unittest.TestCase):
         calls: list[int] = []
         original = llm._post_stream
 
-        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
+        def fake_stream(url: str, payload: dict, settings) -> dict:
             calls.append(1)
             raise llm.LLMError("Ollama отклонила запрос: model not found", status_code=502)
 
@@ -1427,7 +1471,7 @@ class FactRepairTests(unittest.TestCase):
         calls: list[int] = []
         original = llm._post_stream
 
-        def fake_stream(url: str, payload: dict, settings, on_delta=None) -> dict:
+        def fake_stream(url: str, payload: dict, settings) -> dict:
             calls.append(1)
             raise llm._transport_failure(httpx.ConnectError("refused"), "Ollama", settings.base_url)
 
@@ -1726,7 +1770,7 @@ const tsv = ctx.promoteTabTables("Показатель\t2023\t2024\nВыручк
 if (!tsv.startsWith("§§TABLE") || !tsv.includes("1,31")) process.exit(5);
 """
         result = subprocess.run(
-            ["node", "-e", script, str(root / "static" / "app.js")],
+            ["node", "-e", script, str(root / "static" / "source-editor.js")],
             capture_output=True,
             text=True,
             check=False,
@@ -1924,12 +1968,12 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(allowed.json()["model"]["detail"])
         self.assertIn("periods", allowed.json())
         shared = client.get(
-            "/api/monitor?key=local-admin",
-            headers={"Origin": "http://10.0.0.8:3000"},
+            "/api/monitor",
+            headers={"Origin": "http://10.0.0.8:3000", "X-Model-Key": "local-admin"},
         )
         self.assertEqual(shared.status_code, 200)
         self.assertEqual(shared.headers.get("access-control-allow-origin"), "*")
-        self.assertEqual(client.get("/api/monitor?key=wrong").status_code, 403)
+        self.assertEqual(client.get("/api/monitor?key=local-admin").status_code, 403)
         preflight = client.options(
             "/api/monitor",
             headers={
@@ -1940,6 +1984,42 @@ class MonitorTests(unittest.TestCase):
         )
         self.assertEqual(preflight.status_code, 204)
         self.assertIn("x-model-key", preflight.headers.get("access-control-allow-headers", "").lower())
+
+
+class NewDocxTests(unittest.TestCase):
+    def test_text_becomes_a_word_file(self) -> None:
+        from app.docx_text import load_blocks, text_to_docx
+        from app.tables import format_table
+
+        text = "Первый абзац.\n\n" + format_table([["Склад", "Остаток"], ["Север", "12"]]) + "\n\nПоследний абзац."
+        blocks = load_blocks(text_to_docx(text))
+        self.assertEqual([block.kind for block in blocks if block.text.strip()], ["p", "tbl", "p"])
+        self.assertEqual(blocks[0].text, "Первый абзац.")
+        self.assertIn("Север", blocks[1].text)
+        self.assertEqual(blocks[-1].text, "Последний абзац.")
+        with self.assertRaises(ValueError):
+            text_to_docx("   ")
+
+    def test_new_docx_is_for_the_admin(self) -> None:
+        import os
+
+        from fastapi.testclient import TestClient
+
+        from app import main
+
+        previous = os.environ.get("MODEL_ADMIN_KEY")
+        os.environ["MODEL_ADMIN_KEY"] = "local-admin"
+        try:
+            client = TestClient(main.app)
+            self.assertEqual(client.post("/api/docx/new", json={"text": "Абзац."}).status_code, 403)
+            response = client.post("/api/docx/new", json={"text": "Абзац."}, headers={"X-Model-Key": "local-admin"})
+        finally:
+            if previous is None:
+                os.environ.pop("MODEL_ADMIN_KEY", None)
+            else:
+                os.environ["MODEL_ADMIN_KEY"] = previous
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b"PK"))
 
 
 class HistoryTests(unittest.TestCase):

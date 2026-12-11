@@ -521,7 +521,7 @@ def _event_piece(data: dict, service: str, backend: str) -> tuple[str, bool]:
     return (text if isinstance(text, str) else ""), bool(data.get("done"))
 
 
-def _post_stream(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
+def _post_stream(url: str, payload: dict, settings: LLMSettings) -> dict:
     service = _service_name(settings.backend)
     headers = {"Content-Type": "application/json"}
     if settings.api_key:
@@ -541,7 +541,6 @@ def _post_stream(url: str, payload: dict, settings: LLMSettings, on_delta=None) 
     threading.Thread(target=_expire, daemon=True).start()
     parts: list[str] = []
     reuse = True
-    last_emit = 0.0
     try:
         _raise_if_cancelled()
         with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -569,9 +568,6 @@ def _post_stream(url: str, payload: dict, settings: LLMSettings, on_delta=None) 
                 piece, done = _event_piece(data, service, settings.backend)
                 if piece:
                     parts.append(piece)
-                if on_delta is not None and parts and (done or time.monotonic() - last_emit >= 0.12):
-                    last_emit = time.monotonic()
-                    on_delta("".join(parts))
                 if done:
                     break
     except LLMError:
@@ -605,7 +601,7 @@ _LOAD_TRIES = 16
 _LOAD_PAUSE = 3.0
 
 
-def _post_ollama(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
+def _post_ollama(url: str, payload: dict, settings: LLMSettings) -> dict:
     body = dict(payload)
     body["stream"] = True
     keep_alive = os.getenv("LLM_KEEP_ALIVE", "30m").strip()
@@ -614,7 +610,7 @@ def _post_ollama(url: str, payload: dict, settings: LLMSettings, on_delta=None) 
     last: LLMError | None = None
     for attempt in range(_LOAD_TRIES):
         try:
-            return _post_stream(url, body, settings, on_delta)
+            return _post_stream(url, body, settings)
         except LLMError as exc:
             last = exc
             if exc.status_code != 503 or not exc.retryable or attempt == _LOAD_TRIES - 1:
@@ -627,13 +623,13 @@ def _post_ollama(url: str, payload: dict, settings: LLMSettings, on_delta=None) 
     raise LLMError("Ollama не ответила.", status_code=503)
 
 
-def _post_llama(url: str, payload: dict, settings: LLMSettings, on_delta=None) -> dict:
+def _post_llama(url: str, payload: dict, settings: LLMSettings) -> dict:
     body = dict(payload)
     body["stream"] = True
     body.pop("keep_alive", None)
     body.pop("think", None)
     body.pop("options", None)
-    return _post_stream(url, body, settings, on_delta)
+    return _post_stream(url, body, settings)
 
 
 def _models_from_payload(payload: dict, backend: str) -> list[dict[str, str | int]]:
@@ -769,7 +765,6 @@ def _complete(
     num_ctx: int | None = None,
     seed: int | None = None,
     clean: bool = True,
-    on_delta=None,
 ) -> str:
     _raise_if_cancelled()
     settings = LLMSettings.from_env()
@@ -784,13 +779,6 @@ def _complete(
     if seed is not None:
         options["seed"] = seed
     options["num_predict"] = answer_limit(len(user_prompt), proofread=strict)
-
-    def emit(raw: str) -> None:
-        if on_delta is None:
-            return
-        shown = _clean_output(raw) if clean else (raw or "").strip()
-        if shown:
-            on_delta(shown)
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -822,12 +810,12 @@ def _complete(
         if settings.backend == "vlm" and "qwen" in model_name.lower():
             chat_body["chat_template_kwargs"] = {"enable_thinking": False}
         try:
-            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings, emit)
+            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings)
         except LLMError as exc:
             if "chat_template_kwargs" not in chat_body or "enable_thinking" not in exc.message.lower():
                 raise
             chat_body.pop("chat_template_kwargs", None)
-            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings, emit)
+            data = _post_llama(_llama_chat_url(settings.base_url), chat_body, settings)
         raw = (data.get("message") or {}).get("content") or ""
     elif use_generate:
         prompt = messages[0]["content"]
@@ -841,7 +829,6 @@ def _complete(
                 "options": options,
             },
             settings,
-            emit,
         )
         raw = data.get("response") or ""
     else:
@@ -855,7 +842,6 @@ def _complete(
                 "options": options,
             },
             settings,
-            emit,
         )
         raw = (data.get("message") or {}).get("content") or ""
 
@@ -912,6 +898,20 @@ def _missing_facts(source: str, result: str) -> list[str]:
     return missing
 
 
+_CUT_NOTE_RE = re.compile(r"убер|убра|удал|сократ|короч|вычерк|исключ|выкин|\bбез\b")
+
+
+def _facts_to_restore(source: str, result: str, note: str = "") -> list[str]:
+    """Lost facts worth a retry. A comment may drop what it names or ask to cut text."""
+    missing = _missing_facts(source, result)
+    if not note.strip() or not missing:
+        return missing
+    if _CUT_NOTE_RE.search(note.casefold()):
+        return []
+    named = _fold_text(note)
+    return [fact for fact in missing if _fold_text(fact) not in named]
+
+
 def _drop_echoed_context(text: str, context: str) -> str:
     """Drop a previous fragment if the model copied it into the new answer."""
     body = text or ""
@@ -954,7 +954,7 @@ def rewrite_text(
         on_progress(0, total)
     pieces: list[str] = []
     previous = ""
-    anchor_source = text if revising else ""
+    anchor_source = text if revising and not _same_text(text, revision) else ""
     room = anchor_budget(window)
     for index, chunk in enumerate(chunks, start=1):
         _raise_if_cancelled()
@@ -987,6 +987,7 @@ def rewrite_text(
                 facts=facts,
                 note=chunk_note,
                 anchor=anchor,
+                editing=revising,
             ),
             model=chosen,
         )
@@ -1006,6 +1007,7 @@ def rewrite_text(
                         "Внеси правку, которую просит указание."
                     ),
                     anchor=anchor,
+                    editing=revising,
                 ),
                 model=chosen,
             )
@@ -1015,7 +1017,7 @@ def rewrite_text(
             )
             if not _same_text(edited, core):
                 piece = edited
-        missing = [] if instruction else _missing_facts(core, piece)
+        missing = _facts_to_restore(core, piece, instruction)
         if missing:
             _raise_if_cancelled()
             retried = _complete(
@@ -1026,8 +1028,9 @@ def rewrite_text(
                     context=context,
                     facts=facts,
                     dropped=missing,
-                    note=instruction,
+                    note=chunk_note,
                     anchor=anchor,
+                    editing=revising,
                 ),
                 model=chosen,
             )
@@ -1035,7 +1038,7 @@ def rewrite_text(
                 strip_prompt_leak(restore_terms(retried, relevant), relevant),
                 context,
             )
-            if len(_missing_facts(core, second)) < len(missing):
+            if len(_facts_to_restore(core, second, instruction)) < len(missing):
                 piece = second
         pieces.append(leading + piece + trailing)
         previous += piece

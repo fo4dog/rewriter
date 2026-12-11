@@ -3,12 +3,12 @@ services:
     image: rewriter:offline
     restart: unless-stopped
     environment:
-      # Офлайн-сервер: Qwen3-VL-32B-AWQ в vLLM, окно 60000 токенов.
+      # Офлайн-сервер: qwen3-vl-32b в vLLM, окно 60000 токенов.
       LLM_BACKEND: "vlm"
       LLM_BASE_URL: "http://192.168.254.21:8000"
-      LLM_MODEL: "Qwen3-VL-32B-AWQ"
-      LLM_REWRITE_MODEL: "Qwen3-VL-32B-AWQ"
-      LLM_PROOFREAD_MODEL: "Qwen3-VL-32B-AWQ"
+      LLM_MODEL: "qwen3-vl-32b"
+      LLM_REWRITE_MODEL: "qwen3-vl-32b"
+      LLM_PROOFREAD_MODEL: "qwen3-vl-32b"
       LLM_API_KEY: ""
       LLM_TIMEOUT: "1200"
       LLM_TEMPERATURE: "0.3"

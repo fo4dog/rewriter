@@ -1347,6 +1347,10 @@ button.meter[aria-pressed="true"] .meter__heart {
   color: #8a6a00;
 }
 
+.stat-share {
+  color: var(--muted);
+}
+
 /* поле ввода и результат — врезанные панели внутри карточки */
 .source-text,
 .result {
@@ -1395,6 +1399,12 @@ button.meter[aria-pressed="true"] .meter__heart {
 .compare.is-sized {
   width: max-content;
   max-width: none;
+  grid-template-columns: var(--pane-width) var(--pane-width);
+}
+
+.compare.is-sized .source-text,
+.compare.is-sized .result {
+  height: var(--pane-height);
 }
 
 .editor {
@@ -1932,8 +1942,15 @@ mark.hl-punctuation.hl-gap {
 }
 
 @media (max-width: 900px) {
-  .compare {
+  .compare,
+  .compare.is-sized {
+    width: auto;
+    max-width: 100%;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pane-resize {
+    display: none;
   }
 
   .editor,
@@ -1943,7 +1960,9 @@ mark.hl-punctuation.hl-gap {
   }
 
   .source-text,
-  .result {
+  .result,
+  .compare.is-sized .source-text,
+  .compare.is-sized .result {
     height: clamp(210px, 30vh, 340px);
   }
 }

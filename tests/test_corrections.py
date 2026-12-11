@@ -1942,5 +1942,127 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("x-model-key", preflight.headers.get("access-control-allow-headers", "").lower())
 
 
+class HistoryTests(unittest.TestCase):
+    OWNER = "h" + "a" * 32
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from app import history
+
+        self.history = history
+        self.folder = tempfile.TemporaryDirectory()
+        self.original_dir = history.HISTORY_DIR
+        history.HISTORY_DIR = Path(self.folder.name) / "history"
+
+    def tearDown(self) -> None:
+        self.history.HISTORY_DIR = self.original_dir
+        self.folder.cleanup()
+
+    def add(self, before: str, after: str, owner: str | None = None) -> int | None:
+        return self.history.add_step(
+            owner or self.OWNER,
+            mode="rewrite",
+            style="Простой",
+            note="",
+            before=before,
+            after=after,
+            segments=[{"text": after, "kind": None}],
+        )
+
+    def test_steps_chain_and_return(self) -> None:
+        first = self.add("Исходник.", "Шаг один.")
+        second = self.add("Шаг один.", "Шаг два.")
+        third = self.add("Другой документ.", "Его правка.")
+        steps = self.history.list_steps(self.OWNER)
+        self.assertEqual([step["id"] for step in steps], [first, second, third])
+        self.assertEqual([step["joined"] for step in steps], [False, True, False])
+        full = self.history.get_step(self.OWNER, first)
+        self.assertEqual(full["before"], "Исходник.")
+        self.assertEqual(full["after"], "Шаг один.")
+        self.assertIsNone(self.history.get_step("h" + "b" * 32, first))
+
+    def test_bad_owner_is_not_stored(self) -> None:
+        self.assertIsNone(self.add("а", "б", owner="../../etc"))
+        self.assertEqual(self.history.owner_id("../x"), "")
+        self.assertFalse(self.history.HISTORY_DIR.exists())
+
+    def test_old_steps_disappear(self) -> None:
+        import os
+        import time
+
+        self.add("Старый.", "Старый итог.")
+        path = self.history.HISTORY_DIR / f"{self.OWNER}.json"
+        stale = time.time() - 7 * 3600
+        data = path.read_text(encoding="utf-8").replace('"at": ', '"at": 1, "was": ')
+        path.write_text(data, encoding="utf-8")
+        self.assertEqual(self.history.list_steps(self.OWNER), [])
+        os.utime(path, (stale, stale))
+        self.history.prune()
+        self.assertFalse(path.exists())
+
+    def test_zero_hours_keeps_nothing(self) -> None:
+        import os
+
+        previous = os.environ.get("HISTORY_HOURS")
+        os.environ["HISTORY_HOURS"] = "0"
+        try:
+            self.assertIsNone(self.add("а", "б"))
+        finally:
+            if previous is None:
+                os.environ.pop("HISTORY_HOURS", None)
+            else:
+                os.environ["HISTORY_HOURS"] = previous
+
+    def test_owner_size_is_capped(self) -> None:
+        original = self.history._MAX_OWNER_BYTES
+        self.history._MAX_OWNER_BYTES = 4000
+        try:
+            for index in range(6):
+                self.add(f"до {index}", "я" * 600 + str(index))
+        finally:
+            self.history._MAX_OWNER_BYTES = original
+        steps = self.history.list_steps(self.OWNER)
+        self.assertLess(len(steps), 6)
+        self.assertTrue(steps[-1]["preview"].endswith("…"))
+
+    def test_rewrite_records_a_step_for_its_owner(self) -> None:
+        import json
+
+        from fastapi.testclient import TestClient
+
+        from app import main
+
+        original = main.rewrite_text
+        original_add = main.add_rewrite
+        main.rewrite_text = lambda text, style, terms, model, on_progress=None, **kwargs: "Готово."
+        main.add_rewrite = lambda: {"rewrites": 0}
+        main._reset_model_queue()
+        client = TestClient(main.app)
+        try:
+            response = client.post(
+                "/api/rewrite",
+                json={"text": "Исходный текст.", "style": "simple", "note": "короче", "request_id": "hist-1"},
+                headers={"X-History": self.OWNER},
+            )
+        finally:
+            main.rewrite_text = original
+            main.add_rewrite = original_add
+            main._reset_model_queue()
+        lines = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+        result = next(item for item in lines if item["type"] == "result")
+        self.assertIsInstance(result["step"], int)
+        listed = client.get("/api/history", headers={"X-History": self.OWNER}).json()
+        self.assertEqual(listed["steps"][0]["note"], "короче")
+        self.assertEqual(listed["steps"][0]["style"], "Простой")
+        step = client.get(f"/api/history/{result['step']}", headers={"X-History": self.OWNER}).json()
+        self.assertEqual(step["before"], "Исходный текст.")
+        self.assertEqual(step["after"], "Готово.")
+        self.assertEqual(client.get(f"/api/history/{result['step']}").status_code, 404)
+        self.assertEqual(client.delete("/api/history", headers={"X-History": self.OWNER}).status_code, 200)
+        self.assertEqual(client.get("/api/history", headers={"X-History": self.OWNER}).json()["steps"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

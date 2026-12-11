@@ -639,6 +639,9 @@ const noteHistoryBtn = document.querySelector("#note-history-btn");
 const noteHistory = document.querySelector("#note-history");
 const noteHistoryList = document.querySelector("#note-history-list");
 const noteHistoryEmpty = document.querySelector("#note-history-empty");
+const historyTerm = document.querySelector("#history-term");
+const historyClear = document.querySelector("#history-clear");
+const undoBtn = document.querySelector("#undo-btn");
 const resultStatus = document.querySelector("#result-status");
 const modeInput = document.querySelector("#mode-input");
 const modeButtons = document.querySelectorAll(".mode-btn");
@@ -682,7 +685,8 @@ const MODEL_KEY = "rewriter-model";
 const MODEL_ACCESS_KEY = "rewriter-model-access";
 const SOURCE_KEY = "rewriter-source";
 const RESULT_KEY = "rewriter-result";
-const NOTES_KEY = "rewriter-notes";
+const HISTORY_KEY = "rewriter-history";
+const STEP_KEY = "rewriter-step";
 const RESULT_KINDS = new Set(["change", "spelling", "punctuation", "grammar", "uncertain"]);
 let requestController = null;
 let streamBaseline = "";
@@ -719,9 +723,26 @@ function browserId() {
   return created;
 }
 
+function historyId() {
+  const saved = readStorage(window.localStorage, HISTORY_KEY);
+  if (/^h[0-9a-f]{32}$/.test(saved)) return saved;
+  const bytes = new Uint8Array(16);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    bytes.forEach((_, index) => {
+      bytes[index] = Math.floor(Math.random() * 256);
+    });
+  }
+  const created = `h${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  writeStorage(window.localStorage, HISTORY_KEY, created);
+  return created;
+}
+
 function clientHeaders(headers) {
   const id = browserId();
   if (id) headers["X-Browser"] = id;
+  headers["X-History"] = historyId();
   return headers;
 }
 
@@ -871,6 +892,13 @@ function setBusy(busy) {
   submitBtn.disabled = busy;
   if (noteSubmit) noteSubmit.disabled = busy;
   stopBtn.hidden = !busy;
+  updateUndo();
+  if (noteHistoryList) {
+    noteHistoryList.querySelectorAll("button").forEach((button) => {
+      button.disabled = busy;
+    });
+  }
+  if (historyClear) historyClear.disabled = busy;
   modelSelect.disabled = busy || !modelField.classList.contains("is-open") || modelSelect.options.length === 0;
   if (modelUnlock) modelUnlock.disabled = busy;
   if (wordBtn) wordBtn.disabled = busy;
@@ -1245,78 +1273,205 @@ function rememberElapsed() {
   writeStorage(window.sessionStorage, RESULT_KEY, JSON.stringify(saved));
 }
 
-function readNoteBook() {
-  try {
-    const data = JSON.parse(readStorage(window.sessionStorage, NOTES_KEY) || "{}");
-    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-  } catch {
-    return {};
+let historySteps = [];
+
+function currentStep() {
+  const id = Number(readStorage(window.sessionStorage, STEP_KEY));
+  return Number.isInteger(id) && id > 0 && historySteps.some((step) => step.id === id) ? id : 0;
+}
+
+function setCurrentStep(id) {
+  if (Number.isInteger(id) && id > 0) writeStorage(window.sessionStorage, STEP_KEY, String(id));
+  else {
+    try {
+      window.sessionStorage.removeItem(STEP_KEY);
+    } catch {
+      /* приватный режим браузера может запретить хранилище */
+    }
   }
+  renderHistory();
 }
 
-function notesFor(source) {
-  const list = readNoteBook()[source];
-  if (!Array.isArray(list)) return [];
-  return list.filter((item) => item && typeof item.note === "string" && item.note.trim());
+function updateUndo() {
+  if (!undoBtn) return;
+  undoBtn.hidden = historySteps.length === 0;
+  undoBtn.disabled = form.classList.contains("is-busy") || !currentStep();
 }
 
-function rememberNote(source, note, mode) {
-  const key = (source || "").trim();
-  const text = (note || "").trim();
-  if (!key || !text) return;
-  const book = readNoteBook();
-  const list = notesFor(key);
-  list.push({ note: text, mode: MODE[mode] ? mode : "rewrite", at: Date.now() });
-  book[key] = list.slice(-40);
-  const keys = Object.keys(book);
-  if (keys.length > 30) {
-    keys
-      .sort((left, right) => {
-        const last = (items) => {
-          const tail = Array.isArray(items) ? items[items.length - 1] : null;
-          return tail && typeof tail.at === "number" ? tail.at : 0;
-        };
-        return last(book[left]) - last(book[right]);
-      })
-      .slice(0, keys.length - 30)
-      .forEach((old) => {
-        delete book[old];
-      });
-  }
-  writeStorage(window.sessionStorage, NOTES_KEY, JSON.stringify(book));
+function stepModeLabel(step) {
+  if (step.mode === "proofread") return "Орфография";
+  if (step.mode === "grammar") return "Падежи";
+  return step.style ? `Переписать · ${step.style}` : "Переписать";
 }
 
-function noteModeLabel(mode) {
-  if (mode === "proofread") return "Орфография";
-  if (mode === "grammar") return "Падежи";
-  return "Переписать";
+function stepClock(at) {
+  const when = new Date(at * 1000);
+  return Number.isNaN(when.getTime())
+    ? ""
+    : when.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
 
-function renderNoteHistory() {
+function historyButton(label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost";
+  button.textContent = label;
+  button.disabled = form.classList.contains("is-busy");
+  button.addEventListener("click", action);
+  return button;
+}
+
+function renderHistory() {
+  updateUndo();
   if (!noteHistoryBtn || !noteHistoryList || !noteHistoryEmpty) return;
-  const items = notesFor(sourceText().trim());
-  noteHistoryBtn.textContent = items.length ? `История · ${items.length}` : "История";
+  noteHistoryBtn.textContent = historySteps.length ? `История · ${historySteps.length}` : "История";
   noteHistoryList.replaceChildren();
-  noteHistoryEmpty.hidden = items.length > 0;
-  items
+  noteHistoryEmpty.hidden = historySteps.length > 0;
+  const current = currentStep();
+  historySteps
     .slice()
     .reverse()
-    .forEach((item) => {
+    .forEach((step, index, list) => {
       const row = document.createElement("li");
       row.className = "note-history__item";
+      row.classList.toggle("is-current", step.id === current);
       const meta = document.createElement("p");
       meta.className = "note-history__meta";
-      const when = new Date(item.at);
-      const clock = Number.isNaN(when.getTime())
-        ? ""
-        : when.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-      meta.textContent = clock ? `${noteModeLabel(item.mode)} · ${clock}` : noteModeLabel(item.mode);
-      const body = document.createElement("p");
-      body.className = "note-history__text";
-      body.textContent = item.note;
-      row.append(meta, body);
+      const number = historySteps.length - index;
+      const clock = stepClock(step.at);
+      meta.textContent = [`Шаг ${number}`, stepModeLabel(step), clock, step.id === current ? "сейчас" : ""]
+        .filter(Boolean)
+        .join(" · ");
+      row.append(meta);
+      if (step.note) {
+        const note = document.createElement("p");
+        note.className = "note-history__text";
+        note.textContent = `Комментарий: ${step.note}`;
+        row.append(note);
+      }
+      const preview = document.createElement("p");
+      preview.className = "note-history__preview";
+      preview.textContent = step.preview;
+      row.append(preview);
+      const bar = document.createElement("div");
+      bar.className = "note-history__bar";
+      bar.append(historyButton("Вернуть этот результат", () => openStep(step.id)));
+      if (!step.joined) {
+        bar.append(historyButton("Вернуть текст до этого шага", () => openBefore(step.id)));
+      }
+      row.append(bar);
       noteHistoryList.append(row);
+      const older = list[index + 1];
+      if (!step.joined && older) {
+        const gap = document.createElement("li");
+        gap.className = "note-history__gap";
+        gap.textContent = "Другой текст";
+        noteHistoryList.append(gap);
+      }
     });
+}
+
+async function loadHistory() {
+  try {
+    const response = await fetch("/api/history", { headers: clientHeaders({}) });
+    if (!response.ok) return;
+    const payload = await response.json();
+    historySteps = Array.isArray(payload.steps) ? payload.steps : [];
+    if (historyTerm && typeof payload.hours === "number") {
+      historyTerm.textContent = `Шаги хранятся на сервере ${payload.hours} ч, потом удаляются.`;
+    }
+  } catch {
+    return;
+  }
+  renderHistory();
+}
+
+async function fetchStep(id) {
+  const response = await fetch(`/api/history/${id}`, { headers: clientHeaders({}) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(errorMessage(payload, "Этого шага уже нет в истории."));
+  }
+  return response.json();
+}
+
+function sourceChangedSince(step) {
+  return sourceText().trim() !== (step.after || "").trim();
+}
+
+function confirmLoss(step) {
+  if (!sourceText().trim() || !sourceChangedSince(step)) return true;
+  return window.confirm("Текст в левом окне менялся после этого шага. Заменить его? Правки пропадут.");
+}
+
+function showStep(step) {
+  applyMode(step.mode);
+  resultLegend.innerHTML = MODE[currentMode()].legend;
+  setOutput(step.after, MODE[currentMode()].placeholder, step.mode, step.segments, { baseline: step.before });
+  carryResultToSource(step.after);
+  stopTimer(false);
+}
+
+function showBefore(text) {
+  setSourceText(text);
+  updateCount();
+  writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
+  setOutput("", MODE[currentMode()].placeholder, currentMode());
+}
+
+async function openStep(id) {
+  if (requestController) return;
+  setError("");
+  try {
+    const step = await fetchStep(id);
+    const latest = historySteps.find((item) => item.id === currentStep());
+    if (latest && !confirmLoss(await fetchStep(latest.id))) return;
+    holdScroll(() => showStep(step));
+    setCurrentStep(step.id);
+  } catch (error) {
+    setError(error.message);
+    loadHistory();
+  }
+}
+
+async function openBefore(id) {
+  if (requestController) return;
+  setError("");
+  try {
+    const step = await fetchStep(id);
+    const latest = historySteps.find((item) => item.id === currentStep());
+    if (latest && !confirmLoss(await fetchStep(latest.id))) return;
+    holdScroll(() => showBefore(step.before));
+    setCurrentStep(0);
+  } catch (error) {
+    setError(error.message);
+    loadHistory();
+  }
+}
+
+async function undoStep() {
+  const id = currentStep();
+  if (!id || requestController) return;
+  setError("");
+  try {
+    const step = await fetchStep(id);
+    if (!confirmLoss(step)) return;
+    const index = historySteps.findIndex((item) => item.id === id);
+    const meta = historySteps[index];
+    const previous = meta && meta.joined && index > 0 ? await fetchStep(historySteps[index - 1].id) : null;
+    holdScroll(() => {
+      if (previous && previous.after.trim() === step.before.trim()) {
+        showStep(previous);
+        setCurrentStep(previous.id);
+      } else {
+        showBefore(step.before);
+        setCurrentStep(0);
+      }
+    });
+  } catch (error) {
+    setError(error.message);
+    loadHistory();
+  }
 }
 
 function markResultPending(message) {
@@ -1344,7 +1499,6 @@ function carryResultToSource(nextText) {
     saved.source = carried;
     writeStorage(window.sessionStorage, RESULT_KEY, JSON.stringify(saved));
   }
-  renderNoteHistory();
 }
 
 function setOutput(text, placeholder, mode, segments, options) {
@@ -1528,10 +1682,10 @@ form.addEventListener("submit", async (event) => {
       streamBaseline = "";
       setOutput(payload.result, copy.placeholder, mode, payload.segments, { baseline });
       carryResultToSource(payload.result);
-      if (note && noteInput) {
-        rememberNote(sourceText(), note, mode);
-        noteInput.value = "";
-        renderNoteHistory();
+      if (note && noteInput) noteInput.value = "";
+      if (Number.isInteger(payload.step)) {
+        setCurrentStep(payload.step);
+        loadHistory();
       }
       if (mode === "rewrite" && Number.isInteger(payload.rewrites)) renderRewriteCount(payload.rewrites);
     });
@@ -1748,7 +1902,6 @@ if (simpleCard) {
     setSourceText(BORODINO);
     updateCount();
     writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
-    renderNoteHistory();
   });
 }
 form.querySelectorAll('input[name="style"]').forEach((input) => {
@@ -1977,7 +2130,6 @@ source.addEventListener("input", () => {
   normalizeSource(true);
   updateCount();
   writeStorage(window.sessionStorage, SOURCE_KEY, sourceText());
-  renderNoteHistory();
 });
 const savedSource = readStorage(window.sessionStorage, SOURCE_KEY);
 setSourceText(savedSource);
@@ -2002,13 +2154,23 @@ if (savedResult && sourceText().trim()) {
   applyMode("rewrite");
 }
 if (modelAccessKey()) loadModels();
-renderNoteHistory();
+loadHistory();
 if (noteHistoryBtn && noteHistory) {
   noteHistoryBtn.addEventListener("click", () => {
     const open = noteHistory.hidden;
     noteHistory.hidden = !open;
     noteHistoryBtn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) renderNoteHistory();
+    if (open) loadHistory();
+  });
+}
+if (undoBtn) undoBtn.addEventListener("click", undoStep);
+if (historyClear) {
+  historyClear.addEventListener("click", async () => {
+    if (requestController) return;
+    if (!window.confirm("Удалить все шаги из истории? Вернуться к ним будет нельзя.")) return;
+    await fetch("/api/history", { method: "DELETE", headers: clientHeaders({}) }).catch(() => {});
+    setCurrentStep(0);
+    loadHistory();
   });
 }
 

@@ -87,6 +87,7 @@
       <div class="controls__buttons">
         <button type="button" class="btn btn--secondary" id="word-btn" hidden>Загрузить Word</button>
         <button type="button" class="btn btn--secondary" id="stop-btn" hidden>Остановить</button>
+        <button type="button" class="btn btn--secondary" id="undo-btn" hidden disabled>Отменить шаг</button>
         <button type="submit" class="btn btn--primary" id="rewrite-btn">Переписать</button>
       </div>
       <input
@@ -176,9 +177,13 @@
     <div class="comment-card__bar">
       <button type="submit" class="btn btn--primary" id="note-submit">Переписать</button>
     </div>
-    <p class="hint" id="note-hint">Можно указать в любом режиме. После запроса готовый текст становится исходным, а комментарий переносится в историю. Подсветка показывает, что изменилось относительно прошлой операции.</p>
+    <p class="hint" id="note-hint">Можно указать в любом режиме. После запроса готовый текст становится исходным. Подсветка показывает, что изменилось относительно прошлой операции. «Отменить шаг» возвращает текст до неё, «История» — к любому шагу.</p>
     <div class="note-history" id="note-history" hidden>
-      <p class="hint" id="note-history-empty">Для этого текста комментариев ещё нет.</p>
+      <div class="note-history__head">
+        <p class="hint" id="history-term">Шаги хранятся на сервере несколько часов, потом удаляются.</p>
+        <button type="button" class="ghost" id="history-clear">Очистить</button>
+      </div>
+      <p class="hint" id="note-history-empty">Шагов пока нет. Каждая обработка текста появится здесь.</p>
       <ol class="note-history__list" id="note-history-list"></ol>
     </div>
     </section>
@@ -188,5 +193,5 @@
 
 {% block scripts %}
 <script src="/static/highlight.js?v=22"></script>
-<script src="/static/app.js?v=49"></script>
+<script src="/static/app.js?v=50"></script>
 {% endblock %}

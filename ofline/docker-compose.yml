@@ -16,6 +16,8 @@ services:
       # Окно сервера. Короткий текст всё равно уходит одним куском меньшего размера.
       LLM_NUM_CTX: "60000"
       MODEL_ADMIN_KEY: "local-admin"
+      # Сколько часов сервер хранит шаги работы для «Отменить шаг» и «Истории». 0 — не хранить.
+      HISTORY_HOURS: "6"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

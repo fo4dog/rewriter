@@ -714,7 +714,7 @@ button.meter[aria-pressed="true"] .meter__heart {
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
-  max-height: 240px;
+  max-height: 420px;
   margin-top: var(--s-3);
   overflow: auto;
 }
@@ -748,6 +748,42 @@ button.meter[aria-pressed="true"] .meter__heart {
   overflow-wrap: anywhere;
   font-size: var(--t-small);
   line-height: 1.45;
+}
+
+.note-history__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.note-history__head .hint {
+  margin: 0;
+}
+
+.note-history__item.is-current {
+  border-color: var(--action);
+}
+
+.note-history__preview {
+  margin: var(--s-1) 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: var(--t-small);
+  line-height: 1.45;
+}
+
+.note-history__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.note-history__gap {
+  color: var(--muted);
+  font-size: var(--t-label);
+  text-align: center;
 }
 
 #note-block {

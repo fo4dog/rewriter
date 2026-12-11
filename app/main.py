@@ -33,7 +33,7 @@ from app.llm import (
     reset_cancel_token,
     rewrite_text,
 )
-from app import monitor
+from app import history, monitor
 from app.stats import add_rewrite, load_stats, set_app_like
 from app.store import StoreError
 from app.styles import get_style, list_styles
@@ -60,11 +60,31 @@ def _run_probe() -> None:
     monitor.record_probe(True, detail)
 
 
+def _prune_history() -> None:
+    try:
+        history.prune()
+    except OSError:
+        return
+
+
+def _history_owner(request: Request) -> str:
+    return history.owner_id(request.headers.get("x-history"))
+
+
+def _save_step(owner: str, **step) -> int | None:
+    try:
+        return history.add_step(owner, **step)
+    except OSError:
+        monitor.note_store_problem()
+        return None
+
+
 async def _probe_loop() -> None:
     try:
         await asyncio.sleep(20)
         while True:
             await asyncio.to_thread(_run_probe)
+            await asyncio.to_thread(_prune_history)
             await asyncio.sleep(120)
     except asyncio.CancelledError:
         return
@@ -665,6 +685,27 @@ async def stop_request(payload: StopRequest) -> dict[str, bool]:
     return {"stopped": True}
 
 
+@app.get("/api/history")
+async def get_history(request: Request) -> dict[str, object]:
+    owner = _history_owner(request)
+    steps = await asyncio.to_thread(history.list_steps, owner)
+    return {"hours": history.hours(), "steps": steps}
+
+
+@app.get("/api/history/{step_id}")
+async def get_history_step(step_id: int, request: Request) -> dict[str, object]:
+    step = await asyncio.to_thread(history.get_step, _history_owner(request), step_id)
+    if step is None:
+        raise HTTPException(status_code=404, detail="Этого шага уже нет в истории.")
+    return step
+
+
+@app.delete("/api/history")
+async def clear_history(request: Request) -> dict[str, bool]:
+    await asyncio.to_thread(history.clear, _history_owner(request))
+    return {"cleared": True}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -794,6 +835,7 @@ async def rewrite(payload: RewriteRequest, request: Request) -> StreamingRespons
         raise HTTPException(status_code=429, detail=_QUEUE_FULL)
     model = await _resolve_model(payload.model) if _model_key_ok(request) else None
     terms = load_terms()
+    owner = _history_owner(request)
 
     def produce(on_progress) -> dict:
         result = rewrite_text(
@@ -813,14 +855,18 @@ async def rewrite(payload: RewriteRequest, request: Request) -> StreamingRespons
                 rewrites = load_stats()["rewrites"]
             except OSError:
                 rewrites = 0
-        return {
-            "result": result,
-            "segments": highlight_rewrite(
-                payload.revision if payload.note.strip() and payload.revision.strip() else payload.text,
-                result,
-            ),
-            "rewrites": rewrites,
-        }
+        before = payload.revision if payload.note.strip() and payload.revision.strip() else payload.text
+        segments = highlight_rewrite(before, result)
+        step = _save_step(
+            owner,
+            mode="rewrite",
+            style=style.name,
+            note=payload.note,
+            before=before,
+            after=result,
+            segments=segments,
+        )
+        return {"result": result, "segments": segments, "rewrites": rewrites, "step": step}
 
     return _stream_job(
         request,
@@ -839,6 +885,7 @@ async def proofread(payload: ProofreadRequest, request: Request) -> StreamingRes
         raise HTTPException(status_code=429, detail=_QUEUE_FULL)
     model = await _resolve_model(payload.model) if _model_key_ok(request) else None
     terms = load_terms()
+    owner = _history_owner(request)
 
     def produce(on_progress) -> dict:
         result = proofread_text(
@@ -849,15 +896,22 @@ async def proofread(payload: ProofreadRequest, request: Request) -> StreamingRes
             on_progress=on_progress,
             note=payload.note,
         )
-        return {
-            "result": result.text,
-            "segments": highlight_proofread(
-                payload.text,
-                result.text,
-                result.uncertain,
-                grammar=payload.grammar,
-            ),
-        }
+        segments = highlight_proofread(
+            payload.text,
+            result.text,
+            result.uncertain,
+            grammar=payload.grammar,
+        )
+        step = _save_step(
+            owner,
+            mode="grammar" if payload.grammar else "proofread",
+            style="",
+            note=payload.note,
+            before=payload.text,
+            after=result.text,
+            segments=segments,
+        )
+        return {"result": result.text, "segments": segments, "step": step}
 
     return _stream_job(
         request,

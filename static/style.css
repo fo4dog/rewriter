@@ -1565,9 +1565,82 @@ mark.hl-punctuation.hl-gap {
 
 /* --------------------------------------------------------------- страницы словаря и идей */
 .page-terms .main__in,
-.page-feedback .main__in {
+.page-feedback .main__in,
+.page-learn .main__in {
   max-width: 860px;
   margin-inline: 0;
+}
+
+.learn-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-5);
+}
+
+.learn-jump a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 var(--s-4);
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: var(--p-surface);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.learn-jump a:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in oklab, var(--p-surface) 92%, var(--ink));
+}
+
+.learn-lesson {
+  scroll-margin-top: 72px;
+}
+
+.learn-lesson__num {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.learn-lesson__title {
+  margin: var(--s-2) 0 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 28px;
+  letter-spacing: var(--display-tracking);
+  line-height: 1.15;
+}
+
+.learn-lesson__lead {
+  margin: var(--s-3) 0 0;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.learn-lesson__gif {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: var(--s-5);
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-md);
+  background: var(--p-bg);
+}
+
+.learn-lesson__steps {
+  margin: var(--s-5) 0 var(--s-5);
+  padding-left: 1.3em;
+  color: var(--ink);
+}
+
+.learn-lesson__steps li + li {
+  margin-top: var(--s-2);
 }
 
 .page-card {

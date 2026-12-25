@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block title %}Обучение: Рерайтер{% endblock %}
+{% block description %}Короткие ролики: как переписать текст, уточнить его комментарием и добавить термин в словарь.{% endblock %}
+{% block bodyclass %}page-learn{% endblock %}
+
+{% block main %}
+<header class="head">
+  <h1 class="head__title">Обучение</h1>
+  <p class="t-lead head__lead">
+    Три коротких ролика. Смотрите по порядку или сразу откройте нужный шаг.
+  </p>
+</header>
+
+<nav class="learn-jump" aria-label="Уроки">
+  <a href="#rewrite">1. Переписать текст</a>
+  <a href="#comment">2. Комментарий</a>
+  <a href="#dictionary">3. Словарь</a>
+</nav>
+
+<section class="card page-card learn-lesson" id="rewrite" aria-labelledby="learn-rewrite">
+  <p class="learn-lesson__num">Урок 1</p>
+  <h2 class="learn-lesson__title" id="learn-rewrite">Переписать текст</h2>
+  <p class="learn-lesson__lead">
+    Вставьте текст слева, выберите стиль и нажмите «Переписать». Готовый текст появится справа.
+  </p>
+  <img
+    class="learn-lesson__gif"
+    src="/static/learn/rewrite.gif"
+    alt="Ролик: пустое окно, вставка текста и переписанный результат справа"
+    width="960"
+    height="874"
+  />
+  <ol class="learn-lesson__steps">
+    <li>Откройте главное окно.</li>
+    <li>Вставьте текст в поле «Исходный текст».</li>
+    <li>Нажмите «Переписать».</li>
+    <li>Прочитайте готовый текст справа. Изменённые места подсвечены.</li>
+  </ol>
+  <a class="btn btn--primary" href="/">Открыть рерайтер</a>
+</section>
+
+<section class="card page-card learn-lesson" id="comment" aria-labelledby="learn-comment">
+  <p class="learn-lesson__num">Урок 2</p>
+  <h2 class="learn-lesson__title" id="learn-comment">Уточнить комментарием</h2>
+  <p class="learn-lesson__lead">
+    Когда результат уже есть, напишите, что поменять, и нажмите «Переписать» под полем комментария.
+  </p>
+  <img
+    class="learn-lesson__gif"
+    src="/static/learn/comment.gif"
+    alt="Ролик: комментарий сокращает готовый текст, и он становится исходным"
+    width="960"
+    height="1435"
+    loading="lazy"
+  />
+  <ol class="learn-lesson__steps">
+    <li>Сначала получите результат обычным переписыванием.</li>
+    <li>В поле «Комментарий» напишите, что изменить, например «сократи до одного предложения».</li>
+    <li>Нажмите «Переписать» под этим полем.</li>
+    <li>Модель меняет то, о чём просили. После этой кнопки новый текст становится исходным.</li>
+  </ol>
+  <a class="btn btn--primary" href="/">Открыть рерайтер</a>
+</section>
+
+<section class="card page-card learn-lesson" id="dictionary" aria-labelledby="learn-dictionary">
+  <p class="learn-lesson__num">Урок 3</p>
+  <h2 class="learn-lesson__title" id="learn-dictionary">Добавить термин в словарь</h2>
+  <p class="learn-lesson__lead">
+    Слова из словаря модель не меняет: как записали, так они и останутся в тексте.
+  </p>
+  <img
+    class="learn-lesson__gif"
+    src="/static/learn/dictionary.gif"
+    alt="Ролик: в словаре вводят термин и добавляют его в список"
+    width="960"
+    height="709"
+    loading="lazy"
+  />
+  <ol class="learn-lesson__steps">
+    <li>Откройте вкладку «Словарь».</li>
+    <li>Введите термин. Список сразу покажет, есть ли он уже.</li>
+    <li>Нажмите «Добавить». Термин появится в списке.</li>
+  </ol>
+  <a class="btn btn--primary" href="/terms">Открыть словарь</a>
+</section>
+{% endblock %}

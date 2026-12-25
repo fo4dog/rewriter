@@ -1950,6 +1950,25 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.monitor.failure_kind("Не удалось подключиться к Ollama.", 503), "connect")
         self.assertEqual(self.monitor.failure_kind("Модель вернула пустой ответ."), "empty")
 
+    def test_learn_page_shows_the_usage_gifs(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        client = TestClient(app)
+        page = client.get("/learn")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Обучение", page.text)
+        self.assertIn("/static/learn/rewrite.gif", page.text)
+        self.assertIn("/static/learn/comment.gif", page.text)
+        self.assertIn("/static/learn/dictionary.gif", page.text)
+        home = client.get("/")
+        self.assertIn('href="/learn"', home.text)
+        for name in ("rewrite.gif", "comment.gif", "dictionary.gif"):
+            gif = client.get(f"/static/learn/{name}")
+            self.assertEqual(gif.status_code, 200)
+            self.assertTrue(gif.content.startswith(b"GIF"))
+
     def test_monitor_page_is_closed_without_the_admin_key(self) -> None:
         from fastapi.testclient import TestClient
 

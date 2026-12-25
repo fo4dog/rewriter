@@ -692,6 +692,11 @@ async def index(request: Request) -> HTMLResponse:
     )
 
 
+@app.get("/learn", response_class=HTMLResponse)
+async def learn_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "learn.html", {})
+
+
 @app.get("/terms", response_class=HTMLResponse)
 async def terms_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "terms.html", {})

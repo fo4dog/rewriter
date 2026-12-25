@@ -1,7 +1,6 @@
 import unittest
 
 from app.chunks import (
-    anchor_budget,
     chunk_limit_for,
     context_tail,
     extract_facts,
@@ -10,7 +9,7 @@ from app.chunks import (
     split_chunks,
 )
 from app.styles import get_style, list_styles
-from app.llm import fit_num_ctx
+from app.llm import answer_limit, estimate_tokens, fit_anchor, fit_num_ctx
 from app.proofread_guard import constrain_proofread, is_inflection, restore_guillemets
 from app.terms import matching_terms, protect_terms, restore_terms
 
@@ -73,7 +72,8 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(fit_num_ctx("a" * 100), 1024)
 
     def test_medium_prompt_grows_context(self) -> None:
-        self.assertEqual(fit_num_ctx("a" * 2000), 3072)
+        self.assertEqual(fit_num_ctx("a" * 2000), 2048)
+        self.assertGreater(fit_num_ctx("a" * 2000), fit_num_ctx("a" * 100))
 
     def test_long_prompt_stays_at_model_limit(self) -> None:
         self.assertEqual(fit_num_ctx("a" * 20000), 4096)
@@ -97,8 +97,6 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(chunk_limit_for(4096, proofread=True), 1400)
         self.assertEqual(chunk_limit_for(60000), 27000)
         self.assertEqual(chunk_limit_for(60000, proofread=True), 8000)
-        self.assertEqual(anchor_budget(4096), 2500)
-        self.assertEqual(anchor_budget(60000), 36000)
         text = "Абзац про поставку. " * 2000
         self.assertEqual(len(split_chunks(text, limit=chunk_limit_for(60000))), 2)
         self.assertGreater(len(split_chunks(text, limit=chunk_limit_for(4096))), 2)
@@ -106,21 +104,29 @@ class ChunkTests(unittest.TestCase):
     def test_answer_stops_before_the_whole_window(self) -> None:
         import os
 
-        from app.llm import answer_limit
-
         previous = os.environ.get("LLM_NUM_CTX")
         os.environ["LLM_NUM_CTX"] = "60000"
         try:
             self.assertEqual(answer_limit(100), 512)
-            self.assertEqual(answer_limit(27000), 19639)
+            self.assertEqual(answer_limit(27000), 13114)
             self.assertLess(answer_limit(27000), 60000)
+            self.assertLessEqual(estimate_tokens("a" * 3000) + answer_limit(3000, prompt_tokens=estimate_tokens("a" * 3000), window=60000), 60000)
         finally:
             if previous is None:
                 os.environ.pop("LLM_NUM_CTX", None)
             else:
                 os.environ["LLM_NUM_CTX"] = previous
             os.environ["LLM_NUM_CTX"] = "4096"
-            self.assertEqual(answer_limit(20000), 2048)
+            prompt_tokens = estimate_tokens("правило " * 400, "текст " * 800)
+            room = answer_limit(4000, prompt_tokens=prompt_tokens, window=4096)
+            self.assertLessEqual(prompt_tokens + room + 32, 4096)
+            self.assertGreaterEqual(room, 256)
+            fitted = fit_anchor("Исходный абзац. " * 400, "Переписанный абзац. " * 200, "Ты редактор.", 4096)
+            self.assertTrue(fitted)
+            self.assertLessEqual(
+                estimate_tokens("Ты редактор.", fitted, "Переписанный абзац. " * 200) + answer_limit(len("Переписанный абзац. " * 200), window=4096) + 48,
+                4096,
+            )
             if previous is None:
                 os.environ.pop("LLM_NUM_CTX", None)
             else:
@@ -1065,6 +1071,8 @@ class OllamaFileTests(unittest.TestCase):
             "LLM_MODEL",
             "LLM_REWRITE_MODEL",
             "LLM_PROOFREAD_MODEL",
+            "LLM_NUM_CTX",
+            "LLM_TIMEOUT",
             "MODEL_ADMIN_KEY",
         )}
         try:
@@ -1076,6 +1084,8 @@ class OllamaFileTests(unittest.TestCase):
             self.assertEqual(os.environ["LLM_BACKEND"], "ollama")
             self.assertEqual(os.environ["LLM_BASE_URL"], "http://192.168.254.20:11434")
             self.assertEqual(os.environ["LLM_REWRITE_MODEL"], "t-lite")
+            self.assertEqual(os.environ["LLM_NUM_CTX"], "4096")
+            self.assertEqual(os.environ["LLM_TIMEOUT"], "600")
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -1090,7 +1100,7 @@ class OllamaFileTests(unittest.TestCase):
 
         import app.connection as connection
 
-        saved = {key: os.environ.get(key) for key in ("LLM_BACKEND", "LLM_BASE_URL", "LLM_MODEL")}
+        saved = {key: os.environ.get(key) for key in ("LLM_BACKEND", "LLM_BASE_URL", "LLM_MODEL", "LLM_NUM_CTX", "LLM_TIMEOUT")}
         try:
             with tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / "ollama.txt"
@@ -1098,6 +1108,8 @@ class OllamaFileTests(unittest.TestCase):
                 connection.apply_connection(path)
             self.assertEqual(os.environ["LLM_BACKEND"], "vlm")
             self.assertEqual(os.environ["LLM_BASE_URL"], "http://192.168.254.20:8000")
+            self.assertEqual(os.environ["LLM_NUM_CTX"], "60000")
+            self.assertEqual(os.environ["LLM_TIMEOUT"], "1200")
         finally:
             for key, value in saved.items():
                 if value is None:

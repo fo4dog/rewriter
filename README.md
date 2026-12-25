@@ -96,6 +96,7 @@ node tests/ui/check-ui.mjs
 ```text
 address=http://127.0.0.1:11434
 model=t-tech/T-lite-it-2.1:q4_K_M
+num_ctx=4096
 port=8181
 ```
 

@@ -10,6 +10,7 @@ DEFAULT_TEXT = """# Адрес модели. Сменили сервер — п�
 # backend=ollama
 address=http://127.0.0.1:11434
 model=t-tech/T-lite-it-2.1:q4_K_M
+num_ctx=4096
 port=8181
 """
 
@@ -41,11 +42,17 @@ def apply_connection(path: Path) -> int:
     from app.llm import _backend_from_env
 
     os.environ["LLM_BACKEND"] = _backend_from_env()
+    backend = os.environ["LLM_BACKEND"]
     os.environ["LLM_BASE_URL"] = address
     os.environ["LLM_MODEL"] = model
     os.environ["LLM_REWRITE_MODEL"] = values.get("rewrite") or model
     os.environ["LLM_PROOFREAD_MODEL"] = values.get("proofread") or model
-    os.environ["LLM_TIMEOUT"] = values.get("timeout") or "600"
+    # T-lite on the laptop stays inside 4096. A vLLM file without num_ctx
+    # gets the server window, not the laptop one.
+    default_ctx = "60000" if backend == "vlm" else "4096"
+    default_timeout = "1200" if backend == "vlm" else "600"
+    os.environ["LLM_NUM_CTX"] = values.get("num_ctx") or values.get("ctx") or default_ctx
+    os.environ["LLM_TIMEOUT"] = values.get("timeout") or default_timeout
     os.environ["LLM_TEMPERATURE"] = values.get("temperature") or "0.3"
     os.environ["LLM_KEEP_ALIVE"] = values.get("keep_alive") or "30m"
     os.environ["LLM_API_KEY"] = values.get("key") or ""

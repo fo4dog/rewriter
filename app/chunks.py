@@ -22,12 +22,6 @@ def chunk_limit_for(ctx: int, *, proofread: bool = False) -> int:
     return max(base, min(cap, int(ctx * share)))
 
 
-def anchor_budget(ctx: int) -> int:
-    """How much original text may sit beside the piece being revised."""
-    if ctx <= 4096:
-        return 2500
-    return min(36000, max(2500, int(ctx * 0.6)))
-
 _SPLIT_RE = re.compile(r"(?<=[.!?…])(\s+)")
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
 _FACT_RE = re.compile(

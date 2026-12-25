@@ -13,7 +13,6 @@ import httpx
 
 from app.chunks import (
     REWRITE_CHUNK_LIMIT,
-    anchor_budget,
     chunk_limit_for,
     context_tail,
     extract_facts,
@@ -340,26 +339,70 @@ def request_context() -> int:
     return max(512, min(env_cap, live))
 
 
-def fit_num_ctx(*parts: str, cap: int | None = None, floor: int = 512) -> int:
-    """Context window that fits this prompt, never above LLM_NUM_CTX."""
-    if cap is None:
-        cap = context_limit()
-    chars = sum(len(part) for part in parts)
-    estimate = chars + max(512, chars // 2)
-    rounded = ((max(estimate, 1) + 511) // 512) * 512
+def estimate_tokens(*parts: str) -> int:
+    """Conservative token count. T-lite measured about 3.1–5 characters per token."""
+    chars = sum(len(part or "") for part in parts)
+    return max(1, (chars + 2) // 3)
+
+
+def _round_ctx(tokens: int, cap: int, floor: int = 512) -> int:
+    rounded = ((max(tokens, 1) + 511) // 512) * 512
     return max(floor, min(cap, rounded))
 
 
-def answer_limit(chars: int, *, proofread: bool = False) -> int:
+def fit_num_ctx(*parts: str, cap: int | None = None, floor: int = 512, proofread: bool = False) -> int:
+    """Context window that fits this prompt and its reply, never above LLM_NUM_CTX."""
+    if cap is None:
+        cap = context_limit()
+    prompt_tokens = estimate_tokens(*parts)
+    answer = answer_limit(
+        sum(len(part or "") for part in parts),
+        proofread=proofread,
+        prompt_tokens=prompt_tokens,
+        window=cap,
+    )
+    return _round_ctx(prompt_tokens + answer + 32, cap, floor)
+
+
+def answer_limit(
+    chars: int,
+    *,
+    proofread: bool = False,
+    prompt_tokens: int = 0,
+    window: int | None = None,
+) -> int:
     """How many tokens the reply may use.
 
-    A rewrite can run a little longer than the source. It must not keep
-    writing until the whole context window is full.
+    A rewrite can run a little longer than the source. The reply must stay
+    inside the window together with the prompt.
     """
-    room = max(256, context_limit() // 2)
+    if window is None:
+        window = context_limit()
     ratio = 1.15 if proofread else 1.45
-    estimate = max(512, int((max(chars, 1) / 2) * ratio) + 64)
+    estimate = max(512, int((max(chars, 1) / 3) * ratio) + 64)
+    room = max(256, window - max(prompt_tokens, 0) - 32)
     return min(room, estimate)
+
+
+def fit_anchor(anchor: str, core: str, system: str, window: int) -> str:
+    """Keep as much of the original as still leaves room for the reply."""
+    text = (anchor or "").strip()
+    if not text:
+        return ""
+    answer = answer_limit(len(core), window=window)
+    if estimate_tokens(system, text, core) + answer + 48 <= window:
+        return text
+    low, high = 0, len(text)
+    best = ""
+    while low <= high:
+        mid = (low + high) // 2
+        piece = text[:mid].rstrip()
+        if piece and estimate_tokens(system, piece, core) + answer + 48 <= window:
+            best = piece
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 _http_guard = threading.Lock()
@@ -668,7 +711,7 @@ def list_installed_models() -> list[dict[str, str | int]]:
     if settings.api_key:
         headers["Authorization"] = f"Bearer {settings.api_key}"
     try:
-        response = httpx.get(url, headers=headers, timeout=10, trust_env=False)
+        response = _borrow_client(settings).get(url, headers=headers, timeout=10)
         response.raise_for_status()
         payload = response.json()
     except httpx.HTTPError as exc:
@@ -771,10 +814,22 @@ def _complete(
     }
     if strict:
         options.update({"top_p": 0.3, "top_k": 20, "seed": 0})
-    options["num_ctx"] = num_ctx if num_ctx else fit_num_ctx(system_prompt, user_prompt)
+    window = context_limit()
+    prompt_tokens = estimate_tokens(system_prompt, user_prompt)
+    options["num_ctx"] = num_ctx if num_ctx else fit_num_ctx(
+        system_prompt,
+        user_prompt,
+        cap=window,
+        proofread=strict,
+    )
     if seed is not None:
         options["seed"] = seed
-    options["num_predict"] = answer_limit(len(user_prompt), proofread=strict)
+    options["num_predict"] = answer_limit(
+        len(user_prompt),
+        proofread=strict,
+        prompt_tokens=prompt_tokens,
+        window=window,
+    )
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -951,7 +1006,6 @@ def rewrite_text(
     pieces: list[str] = []
     previous = ""
     anchor_source = text if revising and not _same_text(text, revision) else ""
-    room = anchor_budget(window)
     for index, chunk in enumerate(chunks, start=1):
         _raise_if_cancelled()
         core = chunk.strip()
@@ -965,7 +1019,7 @@ def rewrite_text(
         context = context_tail(previous)
         fact_limit = 30 if len(core) <= REWRITE_CHUNK_LIMIT else min(80, len(core) // 400)
         facts = extract_facts(core, limit=fact_limit)
-        anchor = anchor_source if anchor_source and len(anchor_source) + len(core) <= room else ""
+        anchor = fit_anchor(anchor_source, core, system, window)
         chunk_note = instruction
         if instruction and total > 1:
             chunk_note = (

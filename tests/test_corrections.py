@@ -6,7 +6,6 @@ from app.chunks import (
     context_tail,
     extract_facts,
     likely_has_errors,
-    should_proofread_chunk,
     should_retry,
     split_chunks,
 )
@@ -69,16 +68,6 @@ class ChunkTests(unittest.TestCase):
         self.assertIn("А-27", facts)
         self.assertIn("МЧС", facts)
         self.assertNotIn("Выручка", facts)
-
-    def test_short_sentence_is_checked_without_a_known_typo(self) -> None:
-        source = "Комисия подписала акт."
-        self.assertFalse(likely_has_errors(source))
-        self.assertTrue(should_proofread_chunk(source))
-
-    def test_long_clean_paragraph_is_not_checked(self) -> None:
-        source = "Прирост составил 15% за год. Склад находится в Твери. " * 4
-        self.assertFalse(likely_has_errors(source))
-        self.assertFalse(should_proofread_chunk(source))
 
     def test_short_prompt_uses_smaller_context(self) -> None:
         self.assertEqual(fit_num_ctx("a" * 100), 1024)

@@ -12,17 +12,14 @@
   --p-ink: #0d2633;
   --p-muted: #2b617f;
   --p-accent: #175c7e;
-  --p-accent-ink: #ffffff;
   --p-action: #175c7e;
   --p-action-ink: #ffffff;
 
   --bg: var(--p-bg);
-  --surface: var(--p-surface);
   --card: var(--p-surface);
   --ink: var(--p-ink);
   --muted: var(--p-muted);
   --accent: var(--p-accent);
-  --accent-ink: var(--p-accent-ink);
   --action: var(--p-action);
   --action-ink: var(--p-action-ink);
 
@@ -31,13 +28,11 @@
   --stroke: color-mix(in oklab, var(--ink) 9%, transparent);
   --shadow-card: 0 1px 2px rgba(13, 38, 51, 0.04), 0 20px 44px -28px rgba(23, 92, 126, 0.42);
   --shadow-soft: 0 1px 2px rgba(13, 38, 51, 0.05), 0 10px 24px -16px rgba(23, 92, 126, 0.4);
-  --shadow-pop: 0 1px 2px rgba(13, 38, 51, 0.06), 0 18px 40px -22px rgba(23, 92, 126, 0.55);
   --danger: #a32b1f;
 
-  /* шрифты: Reddit Sans и JetBrains Mono лежат рядом, без запросов к Google */
+  /* шрифт Reddit Sans лежит рядом, без запросов к Google */
   --font-display: "Reddit Sans", system-ui, sans-serif;
   --font-text: "Reddit Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --display-weight: 500;
   --display-tracking: -0.03em;
   --display-tracking-xl: -0.04em;
@@ -47,7 +42,6 @@
   --t-small: 14px;
   --t-body: 16px;
   --t-lead: 18px;
-  --t-h3: 24px;
 
   /* шаг 4/8 */
   --s-1: 4px;
@@ -57,7 +51,6 @@
   --s-5: 24px;
   --s-6: 32px;
   --s-7: 48px;
-  --s-8: 64px;
 
   /* один набор радиусов */
   --r-sm: 8px;
@@ -66,12 +59,10 @@
   --r-btn: 8px;
 
   --btn-h: 44px;
-  --btn-h-sm: 36px;
 
   /* одна кривая интерфейса */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --dur: 180ms;
   --m-out: 120ms;
   --m-in: 150ms;
   --m-press: 90ms;
@@ -1396,9 +1387,23 @@ button.meter[aria-pressed="true"] .meter__heart {
   pointer-events: none;
 }
 
+.main__in:has(.compare.is-sized) {
+  width: 100%;
+  max-width: none;
+}
+
+.main__in:has(.compare.is-sized) > .head,
+.main__in:has(.compare.is-sized) > .foot,
+.workspace:has(.compare.is-sized) > .controls,
+.workspace:has(.compare.is-sized) > .word-doc {
+  width: min(100%, 1180px);
+  margin-inline: auto;
+}
+
 .compare.is-sized {
   width: max-content;
-  max-width: none;
+  max-width: 100%;
+  margin-inline: auto;
   grid-template-columns: var(--pane-width) var(--pane-width);
 }
 

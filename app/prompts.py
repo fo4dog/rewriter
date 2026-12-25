@@ -209,5 +209,3 @@ def build_proofread_prompt(
     )
 
 
-def build_grammar_prompt(text: str, terms: list[str] | None = None) -> str:
-    return build_source_prompt(text, terms)

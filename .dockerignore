@@ -9,7 +9,6 @@ ofline
 *.tar
 *.tar.gz
 README.md
-OFFLINE.md
 docker-compose.yml
 scripts
 .cursor

@@ -99,24 +99,28 @@ const HELPERS = `
 
 const checks = [
   [
-    "Результат переносится в исходный текст",
+    "Верхняя кнопка не переносит результат в исходный текст",
     `(async () => {
       setSourceText("Первый текст."); source.dispatchEvent(new Event("input"));
       await __submit();
-      return sourceText() === "Первый текст. Шаг 1." && result.dataset.text === sourceText()
-        && result.querySelectorAll("mark, .hl, [class*='change']").length > 0;
+      return sourceText() === "Первый текст." && result.dataset.text === "Первый текст. Шаг 1."
+        && result.querySelectorAll("mark").length > 0;
     })()`,
   ],
   [
-    "Отменить шаг возвращает текст шаг за шагом",
+    "Кнопка у комментария переносит результат, отмена идёт по шагам",
     `(async () => {
-      await __submit();
-      const two = sourceText() === "Первый текст. Шаг 1. Шаг 2.";
+      noteInput.value = "ещё";
+      noteSubmit.click();
+      await __until(() => (result.dataset.text || "").includes("Шаг 2"));
+      await __until(() => !undoBtn.disabled);
+      await __wait(400);
+      const carried = sourceText() === "Первый текст. Шаг 2." && noteInput.value === "";
       undoBtn.click(); await __wait(700);
       const one = sourceText() === "Первый текст. Шаг 1." && result.dataset.text === "Первый текст. Шаг 1.";
       undoBtn.click(); await __wait(700);
       const start = sourceText() === "Первый текст." && !result.dataset.text && undoBtn.disabled;
-      return two && one && start;
+      return carried && one && start;
     })()`,
   ],
   [
@@ -125,7 +129,7 @@ const checks = [
       noteHistoryBtn.click(); await __wait(600);
       const items = noteHistoryList.querySelectorAll(".note-history__item");
       items[0].querySelector("button").click(); await __wait(700);
-      return items.length === 2 && sourceText() === "Первый текст. Шаг 1. Шаг 2."
+      return items.length === 2 && sourceText() === "Первый текст. Шаг 2."
         && noteHistoryList.querySelector(".note-history__item.is-current") !== null && !undoBtn.disabled;
     })()`,
   ],
@@ -148,10 +152,21 @@ const checks = [
     "Размер окон меняется вместе и сбрасывается",
     `(async () => {
       applyPaneSize(500, 300);
+      const main = document.querySelector(".main");
+      const mainBox = main.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(main).paddingLeft);
+      const box = comparePanes.getBoundingClientRect();
+      const leftGap = box.left - mainBox.left - pad;
+      const rightGap = mainBox.right - pad - box.right;
+      const centered = Math.abs(leftGap - rightGap) < 4;
       const sized = getComputedStyle(source).height === "300px" && getComputedStyle(result).height === "300px"
         && source.closest(".editor").getBoundingClientRect().width === result.closest(".editor").getBoundingClientRect().width;
+      applyPaneSize(5000, 5000);
+      const huge = comparePanes.getBoundingClientRect();
+      const capped = huge.right <= mainBox.right - pad + 2 && huge.left >= mainBox.left + pad - 2
+        && parseFloat(getComputedStyle(source).height) <= window.innerHeight;
       document.querySelector(".pane-resize").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-      return sized && !comparePanes.classList.contains("is-sized") && !localStorage.getItem(PANE_SIZE_KEY);
+      return sized && centered && capped && !comparePanes.classList.contains("is-sized") && !localStorage.getItem(PANE_SIZE_KEY);
     })()`,
   ],
 ];

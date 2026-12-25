@@ -93,10 +93,6 @@ _cancel_token: contextvars.ContextVar[CancelToken | None] = contextvars.ContextV
 )
 
 
-def current_cancel_token() -> CancelToken | None:
-    return _cancel_token.get()
-
-
 def bind_cancel_token(token: CancelToken) -> contextvars.Token[CancelToken | None]:
     return _cancel_token.set(token)
 

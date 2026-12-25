@@ -9,11 +9,13 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 vendor/wheels/
-dist/
+dist/*
+!dist/Rewriter.exe
+!dist/ollama.txt
 build/
 data/
 ofline/*.tar
 ofline/*.tar.gz
 *.tar
 *.tar.gz
-docs/отчет-корректура-падежи-и-повторяемость.md
+!ofline/rewriter-images.tar.gz

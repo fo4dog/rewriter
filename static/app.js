@@ -362,23 +362,6 @@ async function loadModels() {
   }
 }
 
-async function postJson(url, body, signal) {
-  const headers = { "Content-Type": "application/json" };
-  const accessKey = modelAccessKey();
-  if (accessKey) headers["X-Model-Key"] = accessKey;
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(errorMessage(payload, "Не удалось обработать текст."));
-  }
-  return payload;
-}
-
 function runsOf(parts) {
   const groups = [];
   let prose = [];
@@ -876,7 +859,7 @@ form.addEventListener("submit", async (event) => {
       const baseline = streamBaseline || text;
       streamBaseline = "";
       setOutput(payload.result, copy.placeholder, mode, payload.segments, { baseline });
-      carryResultToSource(payload.result);
+      if (event.submitter === noteSubmit) carryResultToSource(payload.result);
       if (note && noteInput) noteInput.value = "";
       if (Number.isInteger(payload.step)) {
         setCurrentStep(payload.step);

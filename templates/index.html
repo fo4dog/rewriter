@@ -178,7 +178,7 @@
     <div class="comment-card__bar">
       <button type="submit" class="btn btn--primary" id="note-submit">Переписать</button>
     </div>
-    <p class="hint" id="note-hint">Можно указать в любом режиме. После запроса готовый текст становится исходным. Подсветка показывает, что изменилось относительно прошлой операции. «Отменить шаг» возвращает текст до неё, «История» — к любому шагу. Ctrl+Enter запускает обработку.</p>
+    <p class="hint" id="note-hint">Можно указать в любом режиме. Готовый текст становится исходным только после кнопки под этим полем. Подсветка показывает, что изменилось относительно прошлой операции. «Отменить шаг» возвращает текст до неё, «История» — к любому шагу. Ctrl+Enter запускает обработку.</p>
     <div class="note-history" id="note-history" hidden>
       <div class="note-history__head">
         <p class="hint" id="history-term">Шаги хранятся на сервере несколько часов, потом удаляются.</p>
@@ -194,10 +194,10 @@
 
 {% block scripts %}
 <script src="/static/highlight.js?v=22"></script>
-<script src="/static/source-editor.js?v=1"></script>
-<script src="/static/app.js?v=51"></script>
+<script src="/static/source-editor.js?v=2"></script>
+<script src="/static/app.js?v=53"></script>
 <script src="/static/history.js?v=1"></script>
 <script src="/static/word.js?v=1"></script>
-<script src="/static/panes.js?v=1"></script>
-<script src="/static/start.js?v=1"></script>
+<script src="/static/panes.js?v=2"></script>
+<script src="/static/start.js?v=2"></script>
 {% endblock %}

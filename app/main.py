@@ -9,7 +9,6 @@ import threading
 import time
 import traceback
 from contextlib import asynccontextmanager, suppress
-from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Request
@@ -181,11 +180,6 @@ def _unexpected_failure(exc: Exception) -> str:
     return f"Не удалось обработать текст. {detail}"
 
 
-class Segment(BaseModel):
-    text: str
-    kind: str | None = None
-
-
 class RewriteRequest(BaseModel):
     text: str = Field(..., min_length=1)
     style: str
@@ -216,12 +210,6 @@ class RewriteRequest(BaseModel):
         if len(value) > 2000:
             raise ValueError("Комментарий длиннее 2000 знаков.")
         return value
-
-
-class RewriteResponse(BaseModel):
-    result: str
-    segments: list[Segment]
-    rewrites: int = 0
 
 
 class ProofreadRequest(BaseModel):
@@ -276,11 +264,6 @@ class DocxWriteRequest(BaseModel):
     body_start: int = Field(..., ge=0)
     body_end: int = Field(..., ge=0)
     text: str
-
-
-class ProofreadResponse(BaseModel):
-    result: str
-    segments: list[Segment]
 
 
 class ModelOption(BaseModel):

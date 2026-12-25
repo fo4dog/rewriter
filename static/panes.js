@@ -13,10 +13,23 @@ function readPaneSize() {
   }
 }
 
+function paneLimits() {
+  const main = document.querySelector(".main");
+  const mainStyle = main ? getComputedStyle(main) : null;
+  const pad = mainStyle ? parseFloat(mainStyle.paddingLeft) + parseFloat(mainStyle.paddingRight) : 0;
+  const inner = main ? main.clientWidth - pad : window.innerWidth;
+  const gap = comparePanes ? parseFloat(getComputedStyle(comparePanes).columnGap) || 0 : 0;
+  return {
+    maxWidth: Math.max(220, Math.floor((inner - gap) / 2)),
+    maxHeight: Math.max(160, Math.floor(window.innerHeight - 80)),
+  };
+}
+
 function applyPaneSize(width, height) {
   if (!comparePanes || !source || !result) return;
-  const paneWidth = Math.round(Math.max(220, Math.min(width, 1600)));
-  const paneHeight = Math.round(Math.max(160, Math.min(height, 1400)));
+  const limits = paneLimits();
+  const paneWidth = Math.round(Math.max(220, Math.min(width, limits.maxWidth)));
+  const paneHeight = Math.round(Math.max(160, Math.min(height, limits.maxHeight)));
   comparePanes.classList.add("is-sized");
   comparePanes.style.setProperty("--pane-width", `${paneWidth}px`);
   comparePanes.style.setProperty("--pane-height", `${paneHeight}px`);
@@ -44,7 +57,6 @@ document.querySelectorAll(".pane-resize").forEach((handle) => {
   handle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    const outer = handle.dataset.edge === "outer";
     const startX = event.clientX;
     const startY = event.clientY;
     const startWidth = source.closest(".editor").getBoundingClientRect().width;
@@ -52,7 +64,7 @@ document.querySelectorAll(".pane-resize").forEach((handle) => {
     const move = (ev) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      applyPaneSize(startWidth + (outer ? dx / 2 : dx), startHeight + dy);
+      applyPaneSize(startWidth + dx, startHeight + dy);
     };
     const end = () => {
       handle.removeEventListener("pointermove", move);
@@ -68,3 +80,7 @@ document.querySelectorAll(".pane-resize").forEach((handle) => {
 
 const savedPaneSize = readPaneSize();
 if (savedPaneSize) applyPaneSize(savedPaneSize.width, savedPaneSize.height);
+window.addEventListener("resize", () => {
+  const saved = readPaneSize();
+  if (saved) applyPaneSize(saved.width, saved.height);
+});

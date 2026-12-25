@@ -36,6 +36,6 @@ loadHistory();
   field.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    if (!requestController) form.requestSubmit();
+    if (!requestController) form.requestSubmit(field === noteInput && noteSubmit ? noteSubmit : submitBtn);
   });
 });

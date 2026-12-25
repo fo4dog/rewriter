@@ -58,7 +58,6 @@ _TYPO_RE = re.compile(
 )
 _ABBR_RE = re.compile(r"(?<![А-Яа-яЁёA-Za-z])[А-ЯЁ]{2,6}(?![А-Яа-яЁёA-Za-z])")
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*")
-_SHORT_PROOFREAD = 240
 
 
 def _cut_overflow(text: str, limit: int) -> list[str]:
@@ -222,17 +221,6 @@ def extract_facts(text: str, limit: int = 30) -> list[str]:
         if not _remember(found, seen, name, limit):
             return found
     return found
-
-
-def should_proofread_chunk(text: str) -> bool:
-    """Send a short single sentence even when no known error pattern matches."""
-    if likely_has_errors(text):
-        return True
-    stripped = (text or "").strip()
-    if not stripped or len(stripped) > _SHORT_PROOFREAD:
-        return False
-    endings = len(re.findall(r"[.!?…]+", stripped))
-    return endings <= 1
 
 
 def likely_has_errors(text: str) -> bool:

@@ -147,11 +147,6 @@ function placeCaretAtEnd() {
   selection.addRange(range);
 }
 
-function paragraphsAreReady() {
-  const nodes = [...source.childNodes];
-  return nodes.length > 0 && nodes.every((node) => node.nodeType === 1 && node.tagName === "P");
-}
-
 const INDENT_RE = /^[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+/;
 const BLOCK_TAGS = new Set(["P", "DIV", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TR", "PRE"]);
 let composing = false;
@@ -165,17 +160,6 @@ function escapeHtml(value) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
-}
-
-function indentedHtml(text) {
-  return String(text || "")
-    .split("\n")
-    .map((line) =>
-      line
-        ? `<p style="margin:0;padding:0;text-indent:1.5em;text-align:justify">${escapeHtml(line)}</p>`
-        : '<p style="margin:0;padding:0;text-indent:0"><br></p>',
-    )
-    .join("");
 }
 
 function tableHtml(rows) {
